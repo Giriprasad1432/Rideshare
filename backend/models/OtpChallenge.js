@@ -1,0 +1,42 @@
+const mongoose = require('mongoose');
+
+const { Schema } = mongoose;
+
+const otpChallengeSchema = new Schema(
+  {
+    phone: {
+      type: String,
+      required: [true, 'Phone number is required'],
+      trim: true,
+    },
+    otpHash: {
+      type: String,
+      required: [true, 'OTP hash is required'],
+    },
+    attempts: {
+      type: Number,
+      default: 0,
+      min: 0,
+      required: true,
+    },
+    lastSentAt: {
+      type: Date,
+      default: Date.now,
+      required: true,
+    },
+    expiresAt: {
+      type: Date,
+      required: [true, 'expiresAt is required'],
+    },
+  },
+  {
+    collection: 'otpChallenges',
+    timestamps: true,
+  }
+);
+
+otpChallengeSchema.index({ phone: 1 }, { unique: true });
+otpChallengeSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
+module.exports = mongoose.model('OtpChallenge', otpChallengeSchema);
+

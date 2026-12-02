@@ -1,0 +1,29 @@
+const express = require('express');
+const groupController = require('../controllers/groupController');
+const messageController = require('../controllers/messageController');
+const { allowGuestOrUser, requireVerifiedUser } = require('../middleware/authMiddleware');
+const { guestBrowseLimiter } = require('../middleware/rateLimiters');
+
+const router = express.Router();
+
+// Public/guest-accessible discovery endpoint
+router.get(
+  '/available',
+  guestBrowseLimiter,
+  allowGuestOrUser,
+  groupController.getAvailableGroups
+);
+
+// Verified-user group lifecycle endpoints
+router.use(requireVerifiedUser);
+
+router.post('/', groupController.createGroup);
+router.get('/my', groupController.getMyActiveGroup);
+router.get('/:id', groupController.getGroupById);
+router.post('/:id/leave', groupController.leaveGroup);
+router.patch('/:id/close-matching', groupController.closeGroupMatching);
+router.post('/:id/split', groupController.splitGroup);
+router.get('/:id/messages', messageController.getGroupMessages);
+router.post('/:id/messages', messageController.postGroupMessage);
+
+module.exports = router;

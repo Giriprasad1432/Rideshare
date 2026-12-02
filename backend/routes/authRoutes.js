@@ -1,0 +1,23 @@
+const express = require('express');
+const authController = require('../controllers/authController');
+const { requireVerifiedUser } = require('../middleware/authMiddleware');
+const {
+  otpSendLimiter,
+  otpVerifyLimiter,
+  authRefreshLimiter,
+  guestBrowseLimiter,
+} = require('../middleware/rateLimiters');
+
+const router = express.Router();
+
+router.post('/guest', guestBrowseLimiter, authController.issueGuestSession);
+router.post('/send-otp', otpSendLimiter, authController.sendOtp);
+router.post('/verify-otp', otpVerifyLimiter, authController.verifyOtp);
+router.post('/refresh', authRefreshLimiter, authController.refresh);
+router.post('/logout', authController.logout);
+
+router.get('/me', requireVerifiedUser, authController.getMe);
+router.patch('/profile', requireVerifiedUser, authController.updateProfile);
+
+module.exports = router;
+

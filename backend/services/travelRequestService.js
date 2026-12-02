@@ -1,0 +1,241 @@
+const mongoose = require('mongoose');
+const TravelRequest = require('../models/TravelRequest');
+const TravelGroup = require('../models/TravelGroup');
+const ConnectionRequest = require('../models/ConnectionRequest');
+const AppError = require('../utils/AppError');
+const { runWithOptionalTransaction } = require('../utils/transaction');
+const { triggerMatchingSweepAsync } = require('./matchingService');
+
+function computeExpiresAt(expectedDeparture, maxWaitingTime) {
+  return new Date(expectedDeparture.getTime() + maxWaitingTime * 60 * 1000);
+}
+
+async function cancelPendingConnectionsForRequest(travelRequestId, session = null) {
+  await ConnectionRequest.updateMany(
+    { travelRequestId, status: 'PENDING' },
+    { $set: { status: 'CANCELLED' } },
+    session ? { session } : {}
+  );
+}
+
+async function expireStaleRequestsForUser(userId, session = null) {
+  const now = new Date();
+  const findQuery = TravelRequest.find({
+    createdBy: userId,
+    status: 'SEARCHING',
+    expiresAt: { $lte: now },
+  }).select('_id');
+
+  if (session) {
+    findQuery.session(session);
+  }
+
+  const stale = await findQuery;
+  if (stale.length === 0) {
+    return;
+  }
+
+  const staleIds = stale.map((doc) => doc._id);
+  const opts = session ? { session } : {};
+
+  await TravelRequest.updateMany(
+    { _id: { $in: staleIds }, status: 'SEARCHING' },
+    { $set: { status: 'EXPIRED' } },
+    opts
+  );
+
+  await ConnectionRequest.updateMany(
+    { travelRequestId: { $in: staleIds }, status: 'PENDING' },
+    { $set: { status: 'EXPIRED' } },
+    opts
+  );
+}
+
+async function findOwnedRequest(userId, requestId, session = null) {
+  if (!mongoose.isValidObjectId(requestId)) {
+    throw new AppError(400, 'Invalid travel request ID', 'INVALID_REQUEST_ID');
+  }
+
+  const query = TravelRequest.findById(requestId);
+  if (session) {
+    query.session(session);
+  }
+
+  const request = await query;
+  if (!request) {
+    throw new AppError(404, 'Travel request not found', 'REQUEST_NOT_FOUND');
+  }
+
+  if (String(request.createdBy) !== String(userId)) {
+    throw new AppError(403, 'You do not have access to this travel request', 'FORBIDDEN');
+  }
+
+  if (request.status === 'SEARCHING' && request.expiresAt <= new Date()) {
+    request.status = 'EXPIRED';
+    await request.save(session ? { session } : {});
+    await ConnectionRequest.updateMany(
+      { travelRequestId: request._id, status: 'PENDING' },
+      { $set: { status: 'EXPIRED' } },
+      session ? { session } : {}
+    );
+  }
+
+  return request;
+}
+
+async function createRequest(userId, payload) {
+  await expireStaleRequestsForUser(userId);
+
+  const [existingActive, existingGroup] = await Promise.all([
+    TravelRequest.findOne({
+      createdBy: userId,
+      status: { $in: ['SEARCHING', 'MATCHED'] },
+    }),
+    TravelGroup.findActiveGroupForUser(userId),
+  ]);
+
+  if (existingActive) {
+    throw new AppError(
+      409,
+      'You already have an active travel request',
+      'ACTIVE_REQUEST_EXISTS',
+      { activeRequestId: String(existingActive._id) }
+    );
+  }
+
+  if (existingGroup) {
+    throw new AppError(
+      409,
+      'You are already an active member of a travel group',
+      'ACTIVE_GROUP_EXISTS',
+      { activeGroupId: String(existingGroup._id) }
+    );
+  }
+
+  const expiresAt = computeExpiresAt(payload.expectedDeparture, payload.maxWaitingTime);
+
+  const request = await TravelRequest.create({
+    createdBy: userId,
+    passengerCount: payload.passengerCount,
+    pickupLocation: payload.pickupLocation,
+    destination: payload.destination,
+    expectedDeparture: payload.expectedDeparture,
+    maxWaitingTime: payload.maxWaitingTime,
+    status: 'SEARCHING',
+    groupId: null,
+    expiresAt,
+  });
+
+  triggerMatchingSweepAsync();
+  return request;
+}
+
+async function getActiveRequest(userId) {
+  await expireStaleRequestsForUser(userId);
+
+  return TravelRequest.findOne({
+    createdBy: userId,
+    status: { $in: ['SEARCHING', 'MATCHED'] },
+  }).populate('groupId', 'status pickupLocation destination expectedDeparture maxMembers members');
+}
+
+async function listUserRequests(userId, { limit = 20 } = {}) {
+  await expireStaleRequestsForUser(userId);
+
+  const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 50);
+  return TravelRequest.find({ createdBy: userId })
+    .sort({ createdAt: -1 })
+    .limit(safeLimit);
+}
+
+async function getRequestById(userId, requestId) {
+  return findOwnedRequest(userId, requestId);
+}
+
+async function updateRequest(userId, requestId, updates) {
+  const request = await findOwnedRequest(userId, requestId);
+
+  if (request.status === 'EXPIRED') {
+    throw new AppError(400, 'Cannot edit an expired travel request', 'REQUEST_EXPIRED');
+  }
+
+  if (request.status !== 'SEARCHING') {
+    throw new AppError(
+      409,
+      'Only SEARCHING requests can be updated. Cancel or leave your group first.',
+      'REQUEST_NOT_EDITABLE'
+    );
+  }
+
+  Object.assign(request, updates);
+  request.expiresAt = computeExpiresAt(request.expectedDeparture, request.maxWaitingTime);
+  await request.save();
+
+  triggerMatchingSweepAsync();
+  return request;
+}
+
+async function cancelRequest(userId, requestId) {
+  return runWithOptionalTransaction(async (session) => {
+    const request = await findOwnedRequest(userId, requestId, session);
+
+    if (request.status === 'CANCELLED' || request.status === 'EXPIRED') {
+      throw new AppError(
+        409,
+        `Travel request is already ${request.status.toLowerCase()}`,
+        'REQUEST_ALREADY_CLOSED'
+      );
+    }
+
+    let groupCancelled = false;
+
+    if (request.status === 'MATCHED' && request.groupId) {
+      const groupQuery = TravelGroup.findById(request.groupId);
+      if (session) {
+        groupQuery.session(session);
+      }
+      const group = await groupQuery;
+
+      if (group) {
+        if (group.status === 'ACTIVE') {
+          throw new AppError(
+            409,
+            'Cannot cancel a travel request while the group journey is in progress',
+            'JOURNEY_IN_PROGRESS'
+          );
+        }
+
+        for (const member of group.members) {
+          if (member.status === 'ACTIVE' && String(member.userId) === String(userId)) {
+            member.status = 'LEFT';
+          }
+        }
+
+        const activeCount = group.members.filter((m) => m.status === 'ACTIVE').length;
+        if (activeCount === 0 && ['FORMING', 'READY'].includes(group.status)) {
+          group.status = 'CANCELLED';
+          groupCancelled = true;
+        }
+
+        await group.save(session ? { session } : {});
+      }
+    }
+
+    await cancelPendingConnectionsForRequest(request._id, session);
+
+    request.status = 'CANCELLED';
+    await request.save(session ? { session } : {});
+
+    return { request, groupCancelled };
+  });
+}
+
+module.exports = {
+  createRequest,
+  getActiveRequest,
+  listUserRequests,
+  getRequestById,
+  updateRequest,
+  cancelRequest,
+  expireStaleRequestsForUser,
+};

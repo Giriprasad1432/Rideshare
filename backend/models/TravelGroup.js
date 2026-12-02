@@ -115,6 +115,11 @@ const travelGroupSchema = new Schema(
       default: true,
       required: true,
     },
+    willingToConnect: {
+      type: Boolean,
+      default: true,
+      required: true,
+    },
     matchingWindowEndsAt: {
       type: Date,
       required: [true, 'matchingWindowEndsAt is required'],

@@ -4,6 +4,8 @@ const TravelGroup = require('./TravelGroup');
 const ConnectionRequest = require('./ConnectionRequest');
 const Message = require('./Message');
 const Journey = require('./Journey');
+const OtpChallenge = require('./OtpChallenge');
+const RefreshToken = require('./RefreshToken');
 
 module.exports = {
   User,
@@ -12,4 +14,6 @@ module.exports = {
   ConnectionRequest,
   Message,
   Journey,
+  OtpChallenge,
+  RefreshToken,
 };

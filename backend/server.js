@@ -1,11 +1,31 @@
+require('dotenv').config();
+
+const http = require('http');
+const cors = require('cors');
 const express = require('express');
 const mongoose = require('mongoose');
 const connectDB = require('./config/db');
 require('./models');
 
+const authRoutes = require('./routes/authRoutes');
+const travelRequestRoutes = require('./routes/travelRequestRoutes');
+const groupRoutes = require('./routes/groupRoutes');
+const matchingRoutes = require('./routes/matchingRoutes');
+const connectionRoutes = require('./routes/connectionRoutes');
+const journeyRoutes = require('./routes/journeyRoutes');
+const { startMatchingLoop } = require('./services/matchingService');
+const { initSocketServer } = require('./socket');
+const { notFoundHandler, errorHandler } = require('./middleware/errorHandler');
+
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
 
+app.use(
+  cors({
+    origin: process.env.CORS_ORIGIN || 'http://localhost:5173',
+    credentials: true,
+  })
+);
 app.use(express.json());
 
 app.get('/health', (req, res) => {
@@ -16,10 +36,24 @@ app.get('/health', (req, res) => {
   });
 });
 
+app.use('/auth', authRoutes);
+app.use('/requests', travelRequestRoutes);
+app.use('/groups', groupRoutes);
+app.use('/matching', matchingRoutes);
+app.use('/connections', connectionRoutes);
+app.use('/journeys', journeyRoutes);
+
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+const httpServer = http.createServer(app);
+
 async function startServer() {
   try {
     await connectDB();
-    app.listen(PORT, () => {
+    initSocketServer(httpServer);
+    startMatchingLoop();
+    httpServer.listen(PORT, () => {
       console.log(`Rideshare backend listening on port ${PORT}`);
     });
   } catch (error) {
@@ -32,5 +66,4 @@ if (require.main === module) {
   startServer();
 }
 
-module.exports = { app, startServer };
-
+module.exports = { app, httpServer, startServer };

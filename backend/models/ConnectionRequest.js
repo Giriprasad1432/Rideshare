@@ -4,23 +4,70 @@ const { Schema } = mongoose;
 
 const CONNECTION_STATUSES = ['PENDING', 'ACCEPTED', 'REJECTED', 'CANCELLED', 'EXPIRED'];
 const CONNECTION_DIRECTIONS = ['USER_TO_GROUP', 'GROUP_TO_USER', 'MATCH_SUGGESTION'];
+const CONNECTION_TYPES = ['REQUEST_TO_GROUP', 'REQUEST_TO_REQUEST', 'GROUP_TO_GROUP'];
 
 const connectionRequestSchema = new Schema(
   {
+    connectionType: {
+      type: String,
+      enum: CONNECTION_TYPES,
+      default: 'REQUEST_TO_GROUP',
+      required: true,
+    },
     travelGroupId: {
       type: Schema.Types.ObjectId,
       ref: 'TravelGroup',
-      required: [true, 'travelGroupId is required'],
+      default: null,
+      required: [
+        function () {
+          return this.connectionType !== 'REQUEST_TO_REQUEST';
+        },
+        'travelGroupId is required for group connections',
+      ],
+    },
+    sourceGroupId: {
+      type: Schema.Types.ObjectId,
+      ref: 'TravelGroup',
+      default: null,
+      required: [
+        function () {
+          return this.connectionType === 'GROUP_TO_GROUP';
+        },
+        'sourceGroupId is required for GROUP_TO_GROUP connections',
+      ],
     },
     requesterId: {
       type: Schema.Types.ObjectId,
       ref: 'User',
-      required: [true, 'requesterId (verified user) is required'],
+      default: null,
+      required: [
+        function () {
+          return this.connectionType !== 'GROUP_TO_GROUP';
+        },
+        'requesterId is required for individual connections',
+      ],
     },
     travelRequestId: {
       type: Schema.Types.ObjectId,
       ref: 'TravelRequest',
-      required: [true, 'travelRequestId is required'],
+      default: null,
+      required: [
+        function () {
+          return this.connectionType !== 'GROUP_TO_GROUP';
+        },
+        'travelRequestId is required for individual connections',
+      ],
+    },
+    targetRequestId: {
+      type: Schema.Types.ObjectId,
+      ref: 'TravelRequest',
+      default: null,
+      required: [
+        function () {
+          return this.connectionType === 'REQUEST_TO_REQUEST';
+        },
+        'targetRequestId is required for REQUEST_TO_REQUEST connections',
+      ],
     },
     direction: {
       type: String,
@@ -28,6 +75,7 @@ const connectionRequestSchema = new Schema(
       default: 'USER_TO_GROUP',
       required: true,
     },
+    // Initiating side acceptance (requester user, or sourceGroup for GROUP_TO_GROUP)
     requesterAccepted: {
       type: Boolean,
       default() {
@@ -35,6 +83,7 @@ const connectionRequestSchema = new Schema(
       },
       required: true,
     },
+    // Receiving side acceptance (target travelGroup, or target user for REQUEST_TO_REQUEST)
     groupAccepted: {
       type: Boolean,
       default() {
@@ -86,17 +135,41 @@ connectionRequestSchema.statics.DIRECTIONS = Object.freeze({
   MATCH_SUGGESTION: 'MATCH_SUGGESTION',
 });
 
+connectionRequestSchema.statics.TYPES = Object.freeze({
+  REQUEST_TO_GROUP: 'REQUEST_TO_GROUP',
+  REQUEST_TO_REQUEST: 'REQUEST_TO_REQUEST',
+  GROUP_TO_GROUP: 'GROUP_TO_GROUP',
+});
+
 connectionRequestSchema.index({ travelGroupId: 1, status: 1 });
+connectionRequestSchema.index({ sourceGroupId: 1, status: 1 });
 connectionRequestSchema.index({ requesterId: 1, status: 1 });
 connectionRequestSchema.index(
   { travelGroupId: 1, requesterId: 1 },
   {
     unique: true,
-    partialFilterExpression: { status: 'PENDING' },
+    partialFilterExpression: {
+      status: 'PENDING',
+      connectionType: 'REQUEST_TO_GROUP',
+      requesterId: { $type: 'objectId' },
+      travelGroupId: { $type: 'objectId' },
+    },
     name: 'unique_pending_connection_per_user_group',
+  }
+);
+connectionRequestSchema.index(
+  { sourceGroupId: 1, travelGroupId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      status: 'PENDING',
+      connectionType: 'GROUP_TO_GROUP',
+      sourceGroupId: { $type: 'objectId' },
+      travelGroupId: { $type: 'objectId' },
+    },
+    name: 'unique_pending_group_merge',
   }
 );
 connectionRequestSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 module.exports = mongoose.model('ConnectionRequest', connectionRequestSchema);
-

@@ -3,7 +3,7 @@ const { locationSchema } = require('./schemas/locationSchema');
 
 const { Schema } = mongoose;
 
-const TRAVEL_REQUEST_STATUSES = ['SEARCHING', 'MATCHED', 'CANCELLED', 'EXPIRED'];
+const TRAVEL_REQUEST_STATUSES = ['SEARCHING', 'MATCHED', 'COMPLETED', 'CANCELLED', 'EXPIRED'];
 
 const travelRequestSchema = new Schema(
   {
@@ -79,6 +79,7 @@ travelRequestSchema.pre('validate', function () {
 travelRequestSchema.statics.STATUSES = Object.freeze({
   SEARCHING: 'SEARCHING',
   MATCHED: 'MATCHED',
+  COMPLETED: 'COMPLETED',
   CANCELLED: 'CANCELLED',
   EXPIRED: 'EXPIRED',
 });
