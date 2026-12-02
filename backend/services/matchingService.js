@@ -192,11 +192,17 @@ async function findMatchesForRequest(requestOrId, options = {}) {
       },
     }),
     ConnectionRequest.find({
-      requesterId: request.createdBy,
-      travelRequestId: request._id,
       status: 'PENDING',
       expiresAt: { $gt: now },
-    }).populate('travelGroupId', 'pickupLocation destination expectedDeparture maxMembers members'),
+      $or: [
+        { requesterId: request.createdBy, travelRequestId: request._id },
+        { targetRequestId: request._id },
+      ],
+    })
+      .populate('requesterId', 'name userType affiliation')
+      .populate('travelRequestId', 'pickupLocation destination expectedDeparture passengerCount')
+      .populate('targetRequestId', 'createdBy pickupLocation destination expectedDeparture passengerCount')
+      .populate('travelGroupId', 'pickupLocation destination expectedDeparture maxMembers members'),
   ]);
 
   const compatibleGroups = [];

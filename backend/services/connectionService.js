@@ -2,10 +2,17 @@ const mongoose = require('mongoose');
 const ConnectionRequest = require('../models/ConnectionRequest');
 const TravelGroup = require('../models/TravelGroup');
 const TravelRequest = require('../models/TravelRequest');
+const User = require('../models/User');
 const AppError = require('../utils/AppError');
 const { runWithOptionalTransaction } = require('../utils/transaction');
 const { postSystemMessage } = require('./messageService');
 const { emitToUser, emitToGroup } = require('../socket/emitter');
+
+async function getUserDisplayName(userId) {
+  if (!userId) return null;
+  const user = await User.findById(userId).select('name');
+  return user?.name || null;
+}
 
 function ensureValidObjectId(id, label) {
   if (!mongoose.isValidObjectId(id)) {
@@ -90,7 +97,15 @@ async function createConnection(userId, payload = {}) {
       status: 'PENDING',
       expiresAt,
     });
-    emitToGroup(travelGroupId, 'notification:connection_request', { connection: created });
+    const requesterName = await getUserDisplayName(userId);
+    emitToGroup(travelGroupId, 'notification:connection_request', {
+      connection: created,
+      requesterName,
+      connectionType: 'GROUP_TO_GROUP',
+      pickupAddress: sourceGroup.pickupLocation?.address || null,
+      destinationAddress: sourceGroup.destination?.address || null,
+      passengerCount: sourceGroup.activePassengerCount,
+    });
     return created;
   }
 
@@ -164,7 +179,15 @@ async function createConnection(userId, payload = {}) {
       status: 'PENDING',
       expiresAt,
     });
-    emitToUser(targetRequest.createdBy, 'notification:connection_request', { connection: created });
+    const requesterName = await getUserDisplayName(userId);
+    emitToUser(targetRequest.createdBy, 'notification:connection_request', {
+      connection: created,
+      requesterName,
+      connectionType: 'REQUEST_TO_REQUEST',
+      pickupAddress: myRequest.pickupLocation?.address || null,
+      destinationAddress: myRequest.destination?.address || null,
+      passengerCount: myRequest.passengerCount,
+    });
     return created;
   }
 
@@ -203,7 +226,15 @@ async function createConnection(userId, payload = {}) {
       status: 'PENDING',
       expiresAt,
     });
-    emitToGroup(group._id, 'notification:connection_request', { connection: created });
+    const requesterName = await getUserDisplayName(userId);
+    emitToGroup(group._id, 'notification:connection_request', {
+      connection: created,
+      requesterName,
+      connectionType: 'REQUEST_TO_GROUP',
+      pickupAddress: myRequest.pickupLocation?.address || null,
+      destinationAddress: myRequest.destination?.address || null,
+      passengerCount: myRequest.passengerCount,
+    });
     return created;
   } catch (error) {
     if (error.code === 11000) {
@@ -526,6 +557,7 @@ async function respondToConnection(userId, connectionId, action) {
 
     let canActAsInitiator = false;
     let canActAsReceiver = false;
+    let targetUserId = null;
 
     if (conn.connectionType === 'REQUEST_TO_GROUP') {
       canActAsInitiator = String(conn.requesterId) === String(userId);
@@ -534,6 +566,7 @@ async function respondToConnection(userId, connectionId, action) {
     } else if (conn.connectionType === 'REQUEST_TO_REQUEST') {
       canActAsInitiator = String(conn.requesterId) === String(userId);
       const targetReq = await TravelRequest.findById(conn.targetRequestId).session(session);
+      targetUserId = targetReq ? String(targetReq.createdBy) : null;
       canActAsReceiver = Boolean(targetReq && String(targetReq.createdBy) === String(userId));
     } else if (conn.connectionType === 'GROUP_TO_GROUP') {
       const [sourceGroup, targetGroup] = await Promise.all([
@@ -553,7 +586,7 @@ async function respondToConnection(userId, connectionId, action) {
       conn.reviewedBy = userId;
       conn.reviewedAt = now;
       await conn.save(opts);
-      return { connection: conn, merged: false };
+      return { connection: conn, merged: false, targetUserId };
     }
 
     if (canActAsInitiator) {
@@ -569,6 +602,7 @@ async function respondToConnection(userId, connectionId, action) {
         connection: conn,
         awaitingOtherSide: true,
         merged: false,
+        targetUserId,
       };
     }
 
@@ -585,27 +619,40 @@ async function respondToConnection(userId, connectionId, action) {
       connection: conn,
       awaitingOtherSide: false,
       merged: true,
+      targetUserId,
       ...outcome,
     };
   });
 
-  const { systemMessage, ...publicResult } = result;
+  const { systemMessage, targetUserId, ...publicResult } = result;
   const conn = publicResult.connection;
+  const actorName = await getUserDisplayName(userId);
+  const eventPayload = {
+    ...publicResult,
+    action,
+    actorId: String(userId),
+    actorName,
+  };
 
   if (conn.requesterId) {
-    emitToUser(conn.requesterId, 'notification:connection_updated', publicResult);
+    emitToUser(conn.requesterId, 'notification:connection_updated', eventPayload);
+  }
+  if (targetUserId && String(targetUserId) !== String(conn.requesterId || '')) {
+    emitToUser(targetUserId, 'notification:connection_updated', eventPayload);
   }
   if (conn.travelGroupId) {
-    emitToGroup(conn.travelGroupId, 'notification:connection_updated', publicResult);
+    emitToGroup(conn.travelGroupId, 'notification:connection_updated', eventPayload);
   }
   if (conn.sourceGroupId) {
-    emitToGroup(conn.sourceGroupId, 'notification:connection_updated', publicResult);
+    emitToGroup(conn.sourceGroupId, 'notification:connection_updated', eventPayload);
   }
   if (publicResult.merged && systemMessage) {
     emitToGroup(systemMessage.groupId, 'chat:message', systemMessage);
     emitToGroup(systemMessage.groupId, 'notification:group_updated', {
       groupId: String(systemMessage.groupId),
       reason: 'CONNECTION_ACCEPTED',
+      actorId: String(userId),
+      actorName,
     });
   }
 

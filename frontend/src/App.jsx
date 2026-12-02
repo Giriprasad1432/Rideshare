@@ -1,17 +1,267 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { connectionApi, groupApi, requestApi } from './api/endpoints';
+import { AppShell } from './components/layout/AppShell';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import { SocketProvider, useSocket } from './context/SocketContext';
+import { ToastProvider, useToast } from './context/ToastContext';
+import { AuthModal } from './features/auth/AuthModal';
+import { ProfileView } from './features/auth/ProfileView';
+import { MyGroupPlaceholderView } from './features/group/MyGroupPlaceholderView';
+import { HomeView } from './features/home/HomeView';
+import { MatchingResultsView } from './features/matching/MatchingResultsView';
 
-function App() {
-  const [count, setCount] = useState(0)
-
-  return (
-    <>
-      
-    </>
-  )
+function getId(val) {
+  if (!val) return '';
+  return String(val._id || val.id || val);
 }
 
-export default App
+function connectionNeedsUserAction(conn, currentUserId, currentGroup) {
+  if (!conn || conn.status !== 'PENDING') return false;
+  if (conn.connectionType === 'GROUP_TO_GROUP' && currentGroup?._id) {
+    const isSource = getId(conn.sourceGroupId) === getId(currentGroup._id);
+    return isSource ? !conn.requesterAccepted : !conn.groupAccepted;
+  }
+  const isGroupSide =
+    Boolean(currentGroup?._id) && getId(conn.travelGroupId) === getId(currentGroup._id);
+  const isInitiator = getId(conn.requesterId) === String(currentUserId || '');
+  if (isGroupSide) return !conn.groupAccepted;
+  return isInitiator ? !conn.requesterAccepted : !conn.groupAccepted;
+}
+
+function RideshareApp() {
+  const { user, isVerified, bootstrapping } = useAuth();
+  const { socket, connected } = useSocket();
+  const { showToast } = useToast();
+
+  const [activeTab, setActiveTab] = useState('home'); // home | matching | group | profile
+  const [activeRequest, setActiveRequest] = useState(null);
+  const [activeGroup, setActiveGroup] = useState(null);
+  const [pendingConnections, setPendingConnections] = useState([]);
+  const seenEventsRef = useRef(new Set());
+
+  const syncUserTravelState = useCallback(async () => {
+    if (!isVerified) {
+      setActiveRequest(null);
+      setActiveGroup(null);
+      setPendingConnections([]);
+      return;
+    }
+
+    try {
+      const [reqData, groupData, connData] = await Promise.all([
+        requestApi.getActive().catch(() => ({ request: null })),
+        groupApi.getMy().catch(() => ({ group: null })),
+        connectionApi.list('PENDING').catch(() => ({ connections: [] })),
+      ]);
+      setActiveRequest(reqData.request || null);
+      setActiveGroup(groupData.group || null);
+      setPendingConnections(connData.connections || []);
+    } catch {
+      // Keep UI responsive even on transient errors
+    }
+  }, [isVerified]);
+
+  const pendingRequestCount = useMemo(
+    () =>
+      pendingConnections.filter((conn) =>
+        connectionNeedsUserAction(conn, user?.id, activeGroup)
+      ).length,
+    [pendingConnections, user?.id, activeGroup]
+  );
+
+  // Sync when tab switches or after auth bootstrap
+  useEffect(() => {
+    if (!bootstrapping) {
+      syncUserTravelState();
+    }
+  }, [bootstrapping, activeTab, syncUserTravelState]);
+
+  // Fallback polling when verified (faster if Socket.IO isn't connected yet)
+  useEffect(() => {
+    if (bootstrapping || !isVerified) {
+      return undefined;
+    }
+
+    const intervalMs = connected ? 20000 : 7000;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        syncUserTravelState();
+      }
+    }, intervalMs);
+
+    return () => clearInterval(timer);
+  }, [bootstrapping, isVerified, connected, syncUserTravelState]);
+
+  // Join the user's active group room whenever activeGroup updates
+  useEffect(() => {
+    if (socket && connected && activeGroup?._id) {
+      socket.emit('group:join', { groupId: activeGroup._id });
+    }
+  }, [socket, connected, activeGroup?._id]);
+
+  // Real-time incoming request & acceptance notifications
+  useEffect(() => {
+    if (!socket) return undefined;
+
+    const markSeen = (key) => {
+      if (!key) return true;
+      if (seenEventsRef.current.has(key)) return false;
+      seenEventsRef.current.add(key);
+      if (seenEventsRef.current.size > 100) {
+        const first = seenEventsRef.current.values().next().value;
+        seenEventsRef.current.delete(first);
+      }
+      return true;
+    };
+
+    const handleIncomingRequest = (payload = {}) => {
+      const connId = getId(payload.connection);
+      if (!markSeen(`req:${connId}`)) return;
+
+      const who = payload.requesterName || 'A traveler';
+      const route = payload.destinationAddress ? ` to ${payload.destinationAddress}` : '';
+      showToast({
+        type: 'info',
+        title: 'New ride request',
+        message: `${who} wants to connect${route}.`,
+        actionLabel: 'Review',
+        onAction: () => setActiveTab('group'),
+        durationMs: 7000,
+      });
+      syncUserTravelState();
+    };
+
+    const handleMatchSuggestion = (payload = {}) => {
+      const connId = getId(payload.connection);
+      if (!markSeen(`sug:${connId}`)) return;
+
+      showToast({
+        type: 'info',
+        title: 'Match found!',
+        message: 'A compatible group or traveler is waiting for your approval.',
+        actionLabel: 'View',
+        onAction: () => setActiveTab('group'),
+        durationMs: 7000,
+      });
+      syncUserTravelState();
+    };
+
+    const handleConnectionUpdated = (payload = {}) => {
+      const conn = payload.connection || {};
+      const eventKey = `upd:${getId(conn)}:${conn.status}:${Boolean(payload.merged)}:${Boolean(
+        payload.awaitingOtherSide
+      )}`;
+      if (!markSeen(eventKey)) return;
+
+      syncUserTravelState();
+
+      // Don't double-notify the user who clicked Accept/Decline themselves
+      if (payload.actorId && String(payload.actorId) === String(user?.id)) {
+        return;
+      }
+
+      const actor = payload.actorName || 'A rider';
+      if (payload.merged) {
+        showToast({
+          type: 'success',
+          title: 'Request accepted!',
+          message: `${actor} accepted. Your ride group is ready!`,
+          actionLabel: 'Open Group',
+          onAction: () => setActiveTab('group'),
+          durationMs: 7000,
+        });
+      } else if (payload.awaitingOtherSide) {
+        showToast({
+          type: 'info',
+          title: 'Match accepted by other side',
+          message: `${actor} accepted — review to form the group.`,
+          actionLabel: 'Review',
+          onAction: () => setActiveTab('group'),
+          durationMs: 7000,
+        });
+      } else if (payload.action === 'DECLINE' || conn.status === 'REJECTED') {
+        showToast({
+          type: 'info',
+          title: 'Request declined',
+          message: `${actor} declined the ride request.`,
+        });
+      }
+    };
+
+    const handleGroupUpdated = () => {
+      syncUserTravelState();
+    };
+
+    socket.on('notification:connection_request', handleIncomingRequest);
+    socket.on('notification:match_suggestion', handleMatchSuggestion);
+    socket.on('notification:connection_updated', handleConnectionUpdated);
+    socket.on('notification:group_updated', handleGroupUpdated);
+
+    return () => {
+      socket.off('notification:connection_request', handleIncomingRequest);
+      socket.off('notification:match_suggestion', handleMatchSuggestion);
+      socket.off('notification:connection_updated', handleConnectionUpdated);
+      socket.off('notification:group_updated', handleGroupUpdated);
+    };
+  }, [socket, user?.id, showToast, syncUserTravelState]);
+
+  return (
+    <AppShell
+      activeTab={activeTab}
+      onNavigate={setActiveTab}
+      hasActiveSearch={activeRequest?.status === 'SEARCHING'}
+      hasActiveGroup={Boolean(activeGroup)}
+      pendingRequestCount={pendingRequestCount}
+      onReviewPending={() => setActiveTab('group')}
+    >
+      {activeTab === 'home' && (
+        <HomeView
+          activeRequest={activeRequest}
+          activeGroup={activeGroup}
+          onRequestChanged={syncUserTravelState}
+          onNavigate={setActiveTab}
+        />
+      )}
+
+      {activeTab === 'matching' && (
+        <MatchingResultsView
+          activeRequest={activeRequest}
+          activeGroup={activeGroup}
+          onRequestChanged={syncUserTravelState}
+          onNavigate={setActiveTab}
+        />
+      )}
+
+      {activeTab === 'group' && (
+        <MyGroupPlaceholderView
+          activeGroup={activeGroup}
+          activeRequest={activeRequest}
+          onGroupChanged={syncUserTravelState}
+          onNavigate={setActiveTab}
+        />
+      )}
+
+      {activeTab === 'profile' && (
+        <ProfileView
+          activeRequest={activeRequest}
+          onRequestChanged={syncUserTravelState}
+          onNavigate={setActiveTab}
+        />
+      )}
+
+      <AuthModal />
+    </AppShell>
+  );
+}
+
+export default function App() {
+  return (
+    <ToastProvider>
+      <AuthProvider>
+        <SocketProvider>
+          <RideshareApp />
+        </SocketProvider>
+      </AuthProvider>
+    </ToastProvider>
+  );
+}

@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+require('../models/Journey');
 const TravelGroup = require('../models/TravelGroup');
 const TravelRequest = require('../models/TravelRequest');
 const ConnectionRequest = require('../models/ConnectionRequest');

@@ -20,6 +20,7 @@ async function cancelPendingConnectionsForRequest(travelRequestId, session = nul
 
 async function expireStaleRequestsForUser(userId, session = null) {
   const now = new Date();
+  const opts = session ? { session } : {};
   const findQuery = TravelRequest.find({
     createdBy: userId,
     status: 'SEARCHING',
@@ -31,24 +32,62 @@ async function expireStaleRequestsForUser(userId, session = null) {
   }
 
   const stale = await findQuery;
-  if (stale.length === 0) {
-    return;
+  if (stale.length > 0) {
+    const staleIds = stale.map((doc) => doc._id);
+
+    await TravelRequest.updateMany(
+      { _id: { $in: staleIds }, status: 'SEARCHING' },
+      { $set: { status: 'EXPIRED' } },
+      opts
+    );
+
+    await ConnectionRequest.updateMany(
+      {
+        status: 'PENDING',
+        $or: [{ travelRequestId: { $in: staleIds } }, { targetRequestId: { $in: staleIds } }],
+      },
+      { $set: { status: 'EXPIRED' } },
+      opts
+    );
   }
 
-  const staleIds = stale.map((doc) => doc._id);
-  const opts = session ? { session } : {};
+  // Reconcile any orphaned MATCHED request whose group no longer exists or has closed/removed this user
+  const matchedQuery = TravelRequest.find({
+    createdBy: userId,
+    status: 'MATCHED',
+  });
+  if (session) {
+    matchedQuery.session(session);
+  }
+  const matchedRequests = await matchedQuery;
 
-  await TravelRequest.updateMany(
-    { _id: { $in: staleIds }, status: 'SEARCHING' },
-    { $set: { status: 'EXPIRED' } },
-    opts
-  );
+  for (const reqDoc of matchedRequests) {
+    const groupQuery = reqDoc.groupId
+      ? TravelGroup.findById(reqDoc.groupId).select('status members')
+      : null;
+    if (groupQuery && session) {
+      groupQuery.session(session);
+    }
+    const group = groupQuery ? await groupQuery : null;
 
-  await ConnectionRequest.updateMany(
-    { travelRequestId: { $in: staleIds }, status: 'PENDING' },
-    { $set: { status: 'EXPIRED' } },
-    opts
-  );
+    const isGroupActive =
+      group &&
+      ['FORMING', 'READY', 'ACTIVE'].includes(group.status) &&
+      group.isActiveMember(userId);
+
+    if (!isGroupActive) {
+      reqDoc.status = group?.status === 'COMPLETED' ? 'COMPLETED' : 'CANCELLED';
+      await reqDoc.save(opts);
+      await ConnectionRequest.updateMany(
+        {
+          status: 'PENDING',
+          $or: [{ travelRequestId: reqDoc._id }, { targetRequestId: reqDoc._id }],
+        },
+        { $set: { status: 'CANCELLED' } },
+        opts
+      );
+    }
+  }
 }
 
 async function findOwnedRequest(userId, requestId, session = null) {
