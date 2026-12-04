@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Crosshair, MapPin, Navigation, SlidersHorizontal, X } from 'lucide-react';
+import { Crosshair, Map as MapIcon, MapPin, Navigation, SlidersHorizontal, X } from 'lucide-react';
+import { GoogleMapPickerModal } from './GoogleMapPickerModal';
 
 export const PRESET_HUBS = [
   { label: 'Vizianagaram Bus Stand', area: 'Vizianagaram', lng: 83.4084, lat: 18.1067 },
@@ -32,6 +33,7 @@ export function LocationPicker({
   const containerRef = useRef(null);
   const [focused, setFocused] = useState(false);
   const [showCoords, setShowCoords] = useState(false);
+  const [showMap, setShowMap] = useState(false);
   const [locating, setLocating] = useState(false);
 
   const address = value?.address || '';
@@ -169,6 +171,18 @@ export function LocationPicker({
               <X className="h-3.5 w-3.5" />
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => {
+              setFocused(false);
+              setShowMap(true);
+            }}
+            title={`Select ${label || 'location'} on Google Maps`}
+            aria-label={`Select ${label || 'location'} on Google Maps`}
+            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 transition-colors hover:bg-emerald-100"
+          >
+            <MapIcon className="h-4 w-4" />
+          </button>
           {showGpsQuickAction && (
             <button
               type="button"
@@ -215,7 +229,7 @@ export function LocationPicker({
             })}
           </div>
 
-          <div className="flex items-center justify-between border-t border-slate-100 bg-[#f6faf7] px-3.5 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-[#f6faf7] px-3.5 py-2">
             <button
               type="button"
               onMouseDown={(e) => {
@@ -228,18 +242,32 @@ export function LocationPicker({
               <Crosshair className="h-3.5 w-3.5" />
               {locating ? 'Getting GPS...' : 'Use GPS location'}
             </button>
-            <button
-              type="button"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                setShowCoords((prev) => !prev);
-                setFocused(false);
-              }}
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-[#0b1f16]"
-            >
-              <SlidersHorizontal className="h-3 w-3" />
-              {showCoords ? 'Hide coordinates' : 'Coordinates'}
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  setFocused(false);
+                  setShowMap(true);
+                }}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:text-emerald-800"
+              >
+                <MapIcon className="h-3.5 w-3.5" />
+                Pick on map
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  setShowCoords((prev) => !prev);
+                  setFocused(false);
+                }}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-[#0b1f16]"
+              >
+                <SlidersHorizontal className="h-3 w-3" />
+                {showCoords ? 'Hide coordinates' : 'Coordinates'}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -273,6 +301,16 @@ export function LocationPicker({
           </div>
         </div>
       )}
+      <GoogleMapPickerModal
+        open={showMap}
+        onClose={() => setShowMap(false)}
+        variant={variant}
+        selectedValue={value}
+        onSelect={(nextLocation) => {
+          onChange(nextLocation);
+          setFocused(false);
+        }}
+      />
     </div>
   );
 }
