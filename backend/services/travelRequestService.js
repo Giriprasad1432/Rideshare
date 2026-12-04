@@ -2,9 +2,12 @@ const mongoose = require('mongoose');
 const TravelRequest = require('../models/TravelRequest');
 const TravelGroup = require('../models/TravelGroup');
 const ConnectionRequest = require('../models/ConnectionRequest');
+const User = require('../models/User');
 const AppError = require('../utils/AppError');
 const { runWithOptionalTransaction } = require('../utils/transaction');
 const { triggerMatchingSweepAsync } = require('./matchingService');
+const { postSystemMessage } = require('./messageService');
+const { emitToGroup, emitToUser } = require('../socket/emitter');
 
 function computeExpiresAt(expectedDeparture, maxWaitingTime) {
   return new Date(expectedDeparture.getTime() + maxWaitingTime * 60 * 1000);
@@ -160,6 +163,7 @@ async function createRequest(userId, payload) {
     destination: payload.destination,
     expectedDeparture: payload.expectedDeparture,
     maxWaitingTime: payload.maxWaitingTime,
+    pickupNote: payload.pickupNote || null,
     status: 'SEARCHING',
     groupId: null,
     expiresAt,
@@ -215,7 +219,7 @@ async function updateRequest(userId, requestId, updates) {
 }
 
 async function cancelRequest(userId, requestId) {
-  return runWithOptionalTransaction(async (session) => {
+  const result = await runWithOptionalTransaction(async (session) => {
     const request = await findOwnedRequest(userId, requestId, session);
 
     if (request.status === 'CANCELLED' || request.status === 'EXPIRED') {
@@ -227,6 +231,11 @@ async function cancelRequest(userId, requestId) {
     }
 
     let groupCancelled = false;
+    let affectedGroupId = null;
+    let groupStatusAfter = null;
+    let remainingUserIds = [];
+    let systemMessage = null;
+    let actorName = null;
 
     if (request.status === 'MATCHED' && request.groupId) {
       const groupQuery = TravelGroup.findById(request.groupId);
@@ -250,13 +259,24 @@ async function cancelRequest(userId, requestId) {
           }
         }
 
-        const activeCount = group.members.filter((m) => m.status === 'ACTIVE').length;
-        if (activeCount === 0 && ['FORMING', 'READY'].includes(group.status)) {
+        const remainingActive = group.members.filter((m) => m.status === 'ACTIVE');
+        if (remainingActive.length === 0 && ['FORMING', 'READY'].includes(group.status)) {
           group.status = 'CANCELLED';
           groupCancelled = true;
         }
 
         await group.save(session ? { session } : {});
+
+        const userDoc = await User.findById(userId).select('name');
+        actorName = userDoc?.name || null;
+        affectedGroupId = String(group._id);
+        groupStatusAfter = group.status;
+        remainingUserIds = remainingActive.map((m) => String(m.userId));
+        systemMessage = await postSystemMessage(
+          group._id,
+          `${actorName || 'A member'} left the group.`,
+          session
+        );
       }
     }
 
@@ -265,8 +285,35 @@ async function cancelRequest(userId, requestId) {
     request.status = 'CANCELLED';
     await request.save(session ? { session } : {});
 
-    return { request, groupCancelled };
+    return {
+      request,
+      groupCancelled,
+      affectedGroupId,
+      groupStatusAfter,
+      remainingUserIds,
+      systemMessage,
+      actorName,
+    };
   });
+
+  if (result.affectedGroupId) {
+    if (result.systemMessage) {
+      emitToGroup(result.affectedGroupId, 'chat:message', result.systemMessage);
+    }
+    const payload = {
+      groupId: result.affectedGroupId,
+      reason: 'MEMBER_LEFT',
+      status: result.groupStatusAfter,
+      actorId: String(userId),
+      actorName: result.actorName,
+    };
+    emitToGroup(result.affectedGroupId, 'notification:group_updated', payload);
+    for (const memberId of result.remainingUserIds) {
+      emitToUser(memberId, 'notification:group_updated', payload);
+    }
+  }
+
+  return { request: result.request, groupCancelled: result.groupCancelled };
 }
 
 module.exports = {

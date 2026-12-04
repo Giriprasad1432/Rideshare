@@ -53,6 +53,28 @@ function computeCompatibilityScore({
   return Math.round((pickupScore * 0.4 + destScore * 0.4 + timeScore * 0.2) * 100);
 }
 
+function clampNumber(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function getPickupProximityThresholds(expectedDeparture, now = new Date()) {
+  const startMs = new Date(expectedDeparture).getTime();
+  const minutesUntilStart = Number.isFinite(startMs)
+    ? Math.max(0, (startMs - now.getTime()) / 60000)
+    : 0;
+
+  const softWarnKm = Number(clampNumber(2 + minutesUntilStart * 0.12, 2, 8).toFixed(1));
+  const hardBlockKm = Number(clampNumber(8 + minutesUntilStart * 0.4, 8, 30).toFixed(1));
+
+  return {
+    minutesUntilStart: Math.round(minutesUntilStart),
+    softWarnMeters: Math.round(softWarnKm * 1000),
+    hardBlockMeters: Math.round(hardBlockKm * 1000),
+    softWarnKm,
+    hardBlockKm,
+  };
+}
+
 module.exports = {
   EARTH_RADIUS_METERS,
   haversineDistanceMeters,
@@ -60,5 +82,6 @@ module.exports = {
   getDepartureWindow,
   windowsOverlap,
   computeCompatibilityScore,
+  getPickupProximityThresholds,
 };
 

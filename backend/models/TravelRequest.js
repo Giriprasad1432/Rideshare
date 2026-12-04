@@ -57,6 +57,12 @@ const travelRequestSchema = new Schema(
       ref: 'TravelGroup',
       default: null,
     },
+    pickupNote: {
+      type: String,
+      trim: true,
+      maxlength: [200, 'pickupNote cannot exceed 200 characters'],
+      default: null,
+    },
     expiresAt: {
       type: Date,
       required: [true, 'expiresAt is required'],

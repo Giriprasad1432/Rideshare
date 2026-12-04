@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   ArrowUpDown,
   Clock,
   Compass,
+  FlaskConical,
   Minus,
   Plus,
   RefreshCw,
@@ -17,6 +18,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { GroupCard } from '../../components/groups/GroupCard';
 import { LocationPicker } from '../../components/location/LocationPicker';
+import { PickupProximityModal } from '../../components/location/PickupProximityModal';
 import { Badge, Button, Card, EmptyState } from '../../components/ui/Primitives';
 import {
   buildSameDayStartIso,
@@ -24,6 +26,7 @@ import {
   getDefaultStartTimeInput,
   isSameDayTimeInPast,
 } from '../../utils/formatters';
+import { DEV_GPS_MODES, evaluatePickupProximity } from '../../utils/pickupProximity';
 
 const WAIT_OPTIONS = [15, 30, 45, 60];
 const MIN_PASSENGERS = 1;
@@ -74,10 +77,17 @@ export function HomeView({
   const [passengerInput, setPassengerInput] = useState('1');
 
   const [submitting, setSubmitting] = useState(false);
+  const [checkingLocation, setCheckingLocation] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [availableGroups, setAvailableGroups] = useState([]);
   const [loadingGroups, setLoadingGroups] = useState(true);
   const [joiningGroupId, setJoiningGroupId] = useState(null);
+
+  // Proximity modal state + Dev simulator (compiled out in production)
+  const [devSimMode, setDevSimMode] = useState('real');
+  const [showDevTools, setShowDevTools] = useState(false);
+  const [proximityModalState, setProximityModalState] = useState(null);
+  const pendingApprovalRef = useRef(null);
 
   const loadAvailableGroups = useCallback(async () => {
     setLoadingGroups(true);
@@ -165,7 +175,6 @@ export function HomeView({
     }
 
     if (existing?.request?.status === 'MATCHED') {
-      // Stale MATCHED request without an active group: clean it up so user can start fresh
       await requestApi.cancel(existing.request._id).catch(() => null);
       return { kind: 'NONE' };
     }
@@ -177,7 +186,67 @@ export function HomeView({
     return { kind: 'NONE' };
   };
 
-  const submitTravelRequest = async (resolvedPassengers, expectedDeparture) => {
+  const closeProximityModal = () => {
+    pendingApprovalRef.current = null;
+    setProximityModalState(null);
+  };
+
+  const runProximityEvaluation = async ({
+    targetPickup,
+    expectedDepartureIso,
+    actionLabel,
+    isJoinFlow = false,
+    onApproved,
+    prevTimeoutAttempts = 0,
+  }) => {
+    setCheckingLocation(true);
+    try {
+      const result = await evaluatePickupProximity({
+        pickupLocation: targetPickup,
+        expectedDepartureIso,
+        devSimMode,
+      });
+
+      if (result.status === 'OK') {
+        closeProximityModal();
+        await onApproved({
+          userCoordinates: result.userCoordinates,
+          pickupNote: null,
+        });
+        return;
+      }
+
+      const nextTimeoutAttempts =
+        result.status === 'GPS_TIMEOUT' ? prevTimeoutAttempts + 1 : 0;
+
+      pendingApprovalRef.current = {
+        targetPickup,
+        expectedDepartureIso,
+        actionLabel,
+        isJoinFlow,
+        onApproved,
+        result,
+        timeoutAttempts: nextTimeoutAttempts,
+      };
+
+      setProximityModalState({
+        ...result,
+        timeoutAttempts: nextTimeoutAttempts,
+        pickupAddress: targetPickup?.address,
+        expectedDepartureIso,
+        actionLabel,
+        isJoinFlow,
+      });
+    } finally {
+      setCheckingLocation(false);
+    }
+  };
+
+  const submitTravelRequest = async (
+    resolvedPassengers,
+    expectedDeparture,
+    { userCoordinates = null, pickupNote = null } = {}
+  ) => {
     setSubmitting(true);
     try {
       const currentState = await resolveExistingState();
@@ -203,6 +272,8 @@ export function HomeView({
         expectedDeparture,
         maxWaitingTime,
         passengerCount: resolvedPassengers,
+        ...(pickupNote ? { pickupNote } : {}),
+        ...(userCoordinates ? { userCoordinates } : {}),
       });
       showToast({
         type: 'success',
@@ -237,7 +308,7 @@ export function HomeView({
       showToast({
         type: 'error',
         title: 'Location coordinates needed',
-        message: 'Pick a suggested hub, use GPS, or adjust coordinates.',
+        message: 'Pick a suggested hub, map pin, GPS, or adjust coordinates.',
       });
       return;
     }
@@ -245,17 +316,23 @@ export function HomeView({
     const expectedDeparture = getStartIsoOrWarn();
     if (!expectedDeparture) return;
 
-    if (!isVerified) {
-      openAuthModal({
-        reason: 'Verify your phone number to publish your travel request and match with groups.',
-        onVerified: () => {
-          submitTravelRequest(resolvedPassengers, expectedDeparture);
-        },
-      });
-      return;
-    }
-
-    await submitTravelRequest(resolvedPassengers, expectedDeparture);
+    await runProximityEvaluation({
+      targetPickup: pickupLocation,
+      expectedDepartureIso: expectedDeparture,
+      actionLabel: 'Search anyway',
+      onApproved: async (proximityMeta) => {
+        if (!isVerified) {
+          openAuthModal({
+            reason: 'Verify your phone number to publish your travel request and match with groups.',
+            onVerified: () => {
+              submitTravelRequest(resolvedPassengers, expectedDeparture, proximityMeta);
+            },
+          });
+          return;
+        }
+        await submitTravelRequest(resolvedPassengers, expectedDeparture, proximityMeta);
+      },
+    });
   };
 
   const handleCancelActiveRequest = async () => {
@@ -273,7 +350,10 @@ export function HomeView({
     }
   };
 
-  const sendJoinRequest = async (group) => {
+  const sendJoinRequest = async (
+    group,
+    { userCoordinates = null, pickupNote = null } = {}
+  ) => {
     setJoiningGroupId(group.id);
     try {
       const currentState = await resolveExistingState();
@@ -309,6 +389,8 @@ export function HomeView({
           expectedDeparture: reqDeparture,
           maxWaitingTime,
           passengerCount: resolvedPassengers,
+          ...(pickupNote ? { pickupNote } : {}),
+          ...(userCoordinates ? { userCoordinates } : {}),
         });
         reqId = created.request._id;
       }
@@ -332,15 +414,85 @@ export function HomeView({
     }
   };
 
-  const handleJoinPublicGroup = (group) => {
-    if (!isVerified) {
-      openAuthModal({
-        reason: 'Verify your phone number to request joining this group.',
-        onVerified: () => sendJoinRequest(group),
-      });
+  const handleJoinPublicGroup = async (group) => {
+    if (activeRequest?.status === 'SEARCHING') {
+      if (!isVerified) {
+        openAuthModal({
+          reason: 'Verify your phone number to request joining this group.',
+          onVerified: () => sendJoinRequest(group),
+        });
+        return;
+      }
+      await sendJoinRequest(group);
       return;
     }
-    sendJoinRequest(group);
+
+    const useFormRoute =
+      pickupLocation?.address?.trim() &&
+      destination?.address?.trim() &&
+      hasValidCoordinates(pickupLocation) &&
+      hasValidCoordinates(destination);
+    const targetPickup = useFormRoute ? pickupLocation : group.pickupLocation;
+    const targetDeparture =
+      buildSameDayStartIso(startTime) && !isSameDayTimeInPast(startTime)
+        ? buildSameDayStartIso(startTime)
+        : group.expectedDeparture || new Date(Date.now() + 30 * 60 * 1000).toISOString();
+
+    await runProximityEvaluation({
+      targetPickup,
+      expectedDepartureIso: targetDeparture,
+      actionLabel: 'Join anyway',
+      isJoinFlow: true,
+      onApproved: async (proximityMeta) => {
+        if (!isVerified) {
+          openAuthModal({
+            reason: 'Verify your phone number to request joining this group.',
+            onVerified: () => sendJoinRequest(group, proximityMeta),
+          });
+          return;
+        }
+        await sendJoinRequest(group, proximityMeta);
+      },
+    });
+  };
+
+  const handleProximityRetry = async () => {
+    const pending = pendingApprovalRef.current;
+    if (!pending) return;
+    await runProximityEvaluation({
+      targetPickup: pending.targetPickup,
+      expectedDepartureIso: pending.expectedDepartureIso,
+      actionLabel: pending.actionLabel,
+      isJoinFlow: pending.isJoinFlow,
+      onApproved: pending.onApproved,
+      prevTimeoutAttempts: pending.timeoutAttempts,
+    });
+  };
+
+  const handleProximityUseGps = (coords) => {
+    setPickupLocation({
+      address: 'Current GPS Location',
+      coordinates: {
+        type: 'Point',
+        coordinates: coords,
+      },
+    });
+    closeProximityModal();
+    showToast({
+      type: 'success',
+      title: 'Pickup updated to your GPS',
+      message: 'Tap Find a ride share when ready.',
+    });
+  };
+
+  const handleProximityProceed = async (note) => {
+    const pending = pendingApprovalRef.current;
+    if (!pending) return;
+    closeProximityModal();
+    await pending.onApproved({
+      userCoordinates: pending.result?.userCoordinates || null,
+      pickupNote: note,
+    });
   };
 
   return (
@@ -383,6 +535,11 @@ export function HomeView({
             <p className="break-words text-sm font-bold text-[#0b1f16]">
               {activeRequest.pickupLocation?.address} → {activeRequest.destination?.address}
             </p>
+            {activeRequest.pickupNote && (
+              <p className="text-xs font-medium text-emerald-800">
+                Note to riders: “{activeRequest.pickupNote}”
+              </p>
+            )}
           </div>
 
           <div className="mt-4 flex flex-wrap gap-2">
@@ -402,12 +559,54 @@ export function HomeView({
         </Card>
       ) : (
         <Card className="rounded-3xl border-emerald-950/10 bg-white p-5 shadow-sm shadow-emerald-950/5">
-          <div className="mb-4">
-            <p className="text-xs font-medium text-slate-500">{getTimeGreeting()}</p>
-            <h1 className="text-2xl font-extrabold tracking-tight text-[#0b1f16]">
-              Where are you headed?
-            </h1>
+          <div className="mb-4 flex items-start justify-between gap-2">
+            <div>
+              <p className="text-xs font-medium text-slate-500">{getTimeGreeting()}</p>
+              <h1 className="text-2xl font-extrabold tracking-tight text-[#0b1f16]">
+                Where are you headed?
+              </h1>
+            </div>
+
+            {import.meta.env.DEV && (
+              <button
+                type="button"
+                onClick={() => setShowDevTools((prev) => !prev)}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                  devSimMode !== 'real'
+                    ? 'border-amber-300 bg-amber-50 text-amber-900'
+                    : 'border-emerald-950/10 bg-[#f6faf7] text-slate-500 hover:text-[#0b1f16]'
+                }`}
+                title="Simulate GPS distance/errors in local development"
+              >
+                <FlaskConical className="h-3 w-3" />
+                {devSimMode === 'real' ? 'Dev GPS' : `Sim: ${devSimMode}`}
+              </button>
+            )}
           </div>
+
+          {import.meta.env.DEV && showDevTools && (
+            <div className="mb-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-2.5">
+              <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-amber-900">
+                Dev GPS Test Mode (stripped in production build)
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {DEV_GPS_MODES.map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => setDevSimMode(mode.id)}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      devSimMode === mode.id
+                        ? 'bg-emerald-600 text-white'
+                        : 'border border-amber-200 bg-white text-slate-700 hover:bg-amber-100/60'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <form onSubmit={handleFindGroupSubmit} className="space-y-3">
             {/* Searchable Pickup & Destination */}
@@ -448,7 +647,6 @@ export function HomeView({
 
             {/* Compact Start Time (same-day) + Typeable Passengers */}
             <div className="grid grid-cols-2 gap-2.5">
-              {/* Start Time */}
               <div className="min-w-0 rounded-2xl border border-emerald-950/10 bg-[#f2f7f4] px-3 py-2 focus-within:border-emerald-600 focus-within:bg-white focus-within:ring-2 focus-within:ring-emerald-500/15">
                 <div className="flex items-center justify-between gap-1">
                   <label
@@ -478,7 +676,6 @@ export function HomeView({
                 />
               </div>
 
-              {/* Passengers (- [input] +) */}
               <div className="min-w-0 rounded-2xl border border-emerald-950/10 bg-[#f2f7f4] px-2.5 py-2 focus-within:border-emerald-600 focus-within:bg-white focus-within:ring-2 focus-within:ring-emerald-500/15">
                 <label
                   htmlFor="passengers-input"
@@ -521,7 +718,6 @@ export function HomeView({
               </div>
             </div>
 
-            {/* Expandable Wait Flexibility */}
             {showWaitOptions && (
               <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-950/10 bg-[#f6faf7] px-3 py-2">
                 <span className="text-[11px] font-semibold text-slate-600">Wait window</span>
@@ -547,8 +743,14 @@ export function HomeView({
               </div>
             )}
 
-            <Button type="submit" loading={submitting} size="lg" className="w-full">
-              Find a ride share
+            <Button
+              type="submit"
+              loading={submitting || checkingLocation}
+              size="lg"
+              className="w-full"
+            >
+              <Search className="h-4 w-4" />
+              {checkingLocation ? 'Checking pickup distance...' : 'Find a ride share'}
             </Button>
           </form>
         </Card>
@@ -590,7 +792,7 @@ export function HomeView({
                 key={group.id}
                 group={group}
                 actionLabel={activeGroup ? 'In a group' : 'Join'}
-                actionDisabled={Boolean(activeGroup)}
+                actionDisabled={Boolean(activeGroup) || checkingLocation}
                 actionLoading={joiningGroupId === group.id}
                 onAction={handleJoinPublicGroup}
               />
@@ -598,6 +800,19 @@ export function HomeView({
           </div>
         )}
       </section>
+
+      <PickupProximityModal
+        open={Boolean(proximityModalState)}
+        checkState={proximityModalState}
+        pickupAddress={proximityModalState?.pickupAddress}
+        expectedDepartureIso={proximityModalState?.expectedDepartureIso}
+        actionLabel={proximityModalState?.actionLabel}
+        busy={submitting || checkingLocation}
+        onClose={closeProximityModal}
+        onRetryGps={handleProximityRetry}
+        onUseCurrentGps={handleProximityUseGps}
+        onProceedWithNote={handleProximityProceed}
+      />
     </div>
   );
 }

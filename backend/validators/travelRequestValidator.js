@@ -1,7 +1,37 @@
 const { isValidLngLat } = require('../models/schemas/locationSchema');
 const AppError = require('../utils/AppError');
+const { haversineDistanceMeters, getPickupProximityThresholds } = require('../utils/geo');
 
 const PAST_DEPARTURE_GRACE_MS = 5 * 60 * 1000;
+
+function parseOptionalUserCoordinates(rawCoords) {
+  if (rawCoords === undefined || rawCoords === null) {
+    return null;
+  }
+  const coords = Array.isArray(rawCoords) ? rawCoords : rawCoords.coordinates;
+  if (!isValidLngLat(coords)) {
+    throw new AppError(
+      400,
+      'userCoordinates must be a valid [longitude, latitude] pair',
+      'INVALID_COORDINATES'
+    );
+  }
+  return [coords[0], coords[1]];
+}
+
+function parseOptionalPickupNote(rawNote) {
+  if (rawNote === undefined || rawNote === null) {
+    return null;
+  }
+  if (typeof rawNote !== 'string') {
+    throw new AppError(400, 'pickupNote must be a string', 'INVALID_PICKUP_NOTE');
+  }
+  const trimmed = rawNote.trim();
+  if (!trimmed) {
+    return null;
+  }
+  return trimmed.slice(0, 200);
+}
 
 function validateLocationInput(location, fieldName) {
   if (!location || typeof location !== 'object') {
@@ -71,12 +101,32 @@ function parseCreateTravelRequestPayload(body = {}) {
       ? validateIntegerRange(body.maxWaitingTime, 'maxWaitingTime', 0, 720)
       : 30;
 
+  const pickupNote = parseOptionalPickupNote(body.pickupNote);
+  const userCoords = parseOptionalUserCoordinates(body.userCoordinates);
+
+  if (userCoords) {
+    const distanceMeters = Math.round(
+      haversineDistanceMeters(userCoords, pickupLocation.coordinates.coordinates)
+    );
+    const { hardBlockMeters, hardBlockKm } = getPickupProximityThresholds(expectedDeparture);
+    if (distanceMeters > hardBlockMeters) {
+      const distanceKm = (distanceMeters / 1000).toFixed(1);
+      throw new AppError(
+        400,
+        `You are ${distanceKm} km away from the selected pickup region (max allowed ${hardBlockKm} km for this start time).`,
+        'OUTSIDE_PICKUP_REGION',
+        { distanceMeters, hardBlockMeters, hardBlockKm }
+      );
+    }
+  }
+
   return {
     pickupLocation,
     destination,
     expectedDeparture,
     passengerCount,
     maxWaitingTime,
+    pickupNote,
   };
 }
 

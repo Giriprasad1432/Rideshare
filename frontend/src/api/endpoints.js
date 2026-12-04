@@ -38,6 +38,7 @@ export const groupApi = {
   leave: (id, reopenRequest = false) =>
     apiRequest(`/groups/${id}/leave`, { method: 'POST', body: { reopenRequest } }),
   closeMatching: (id) => apiRequest(`/groups/${id}/close-matching`, { method: 'PATCH' }),
+  reopenMatching: (id) => apiRequest(`/groups/${id}/reopen-matching`, { method: 'PATCH' }),
   split: (id, memberUserIds) =>
     apiRequest(`/groups/${id}/split`, { method: 'POST', body: { memberUserIds } }),
 };

@@ -3,10 +3,17 @@ require('../models/Journey');
 const TravelGroup = require('../models/TravelGroup');
 const TravelRequest = require('../models/TravelRequest');
 const ConnectionRequest = require('../models/ConnectionRequest');
+const User = require('../models/User');
 const AppError = require('../utils/AppError');
 const { runWithOptionalTransaction } = require('../utils/transaction');
 const { postSystemMessage } = require('./messageService');
-const { emitToGroup } = require('../socket/emitter');
+const { emitToGroup, emitToUser } = require('../socket/emitter');
+
+async function getUserDisplayName(userId) {
+  if (!userId) return null;
+  const user = await User.findById(userId).select('name');
+  return user?.name || null;
+}
 
 function ensureValidId(id, label) {
   if (!mongoose.isValidObjectId(id)) {
@@ -194,17 +201,30 @@ async function leaveGroup(userId, groupId, { reopenRequest = false } = {}) {
       );
     }
 
-    const systemMessage = await postSystemMessage(group._id, 'A member left the group.', session);
+    const actorName = await getUserDisplayName(userId);
+    const systemMessage = await postSystemMessage(
+      group._id,
+      `${actorName || 'A member'} left the group.`,
+      session
+    );
 
-    return { group, systemMessage };
+    const remainingUserIds = remainingActive.map((m) => String(m.userId));
+    return { group, systemMessage, actorName, remainingUserIds };
   });
 
-  emitToGroup(groupId, 'chat:message', result.systemMessage);
-  emitToGroup(groupId, 'notification:group_updated', {
+  const payload = {
     groupId: String(groupId),
     reason: 'MEMBER_LEFT',
     status: result.group.status,
-  });
+    actorId: String(userId),
+    actorName: result.actorName,
+  };
+
+  emitToGroup(groupId, 'chat:message', result.systemMessage);
+  emitToGroup(groupId, 'notification:group_updated', payload);
+  for (const memberId of result.remainingUserIds) {
+    emitToUser(memberId, 'notification:group_updated', payload);
+  }
 
   return { group: result.group };
 }
@@ -249,11 +269,67 @@ async function closeGroupMatching(userId, groupId) {
     return { group, systemMessage };
   });
 
+  const actorName = await getUserDisplayName(userId);
   emitToGroup(groupId, 'chat:message', result.systemMessage);
   emitToGroup(groupId, 'notification:group_updated', {
     groupId: String(groupId),
     reason: 'MATCHING_CLOSED',
     status: result.group.status,
+    actorId: String(userId),
+    actorName,
+  });
+
+  return result.group;
+}
+
+async function reopenGroupMatching(userId, groupId) {
+  ensureValidId(groupId, 'groupId');
+
+  const result = await runWithOptionalTransaction(async (session) => {
+    const opts = session ? { session } : {};
+    const group = await TravelGroup.findById(groupId).session(session);
+    if (!group) {
+      throw new AppError(404, 'Travel group not found', 'GROUP_NOT_FOUND');
+    }
+
+    if (!group.isActiveMember(userId)) {
+      throw new AppError(403, 'Only active group members can reopen matching', 'FORBIDDEN');
+    }
+
+    if (group.status !== 'READY') {
+      throw new AppError(409, 'Only READY groups can reopen matching', 'INVALID_GROUP_STATE');
+    }
+
+    const now = new Date();
+    if (group.matchingWindowEndsAt <= now) {
+      throw new AppError(
+        409,
+        'Matching window has already expired for this trip',
+        'MATCHING_WINDOW_EXPIRED'
+      );
+    }
+
+    group.status = 'FORMING';
+    group.willingToConnect = true;
+    await group.save(opts);
+
+    const systemMessage = await postSystemMessage(
+      group._id,
+      'Matching reopened. Group is open for connections again.',
+      session
+    );
+
+    return { group, systemMessage };
+  });
+
+  const actorName = await getUserDisplayName(userId);
+  emitToGroup(groupId, 'chat:message', result.systemMessage);
+  emitToGroup(groupId, 'notification:group_updated', {
+    groupId: String(groupId),
+    reason: 'MATCHING_REOPENED',
+    status: result.group.status,
+    actorId: String(userId),
+    actorName,
   });
 
   return result.group;
@@ -379,5 +455,6 @@ module.exports = {
   getGroupById,
   leaveGroup,
   closeGroupMatching,
+  reopenGroupMatching,
   splitGroup,
 };

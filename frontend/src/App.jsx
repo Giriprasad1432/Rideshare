@@ -120,10 +120,11 @@ function RideshareApp() {
 
       const who = payload.requesterName || 'A traveler';
       const route = payload.destinationAddress ? ` to ${payload.destinationAddress}` : '';
+      const noteText = payload.pickupNote ? ` (“${payload.pickupNote}”)` : '';
       showToast({
         type: 'info',
         title: 'New ride request',
-        message: `${who} wants to connect${route}.`,
+        message: `${who} wants to connect${route}${noteText}.`,
         actionLabel: 'Review',
         onAction: () => setActiveTab('group'),
         durationMs: 7000,
@@ -188,8 +189,41 @@ function RideshareApp() {
       }
     };
 
-    const handleGroupUpdated = () => {
+    const handleGroupUpdated = (payload = {}) => {
       syncUserTravelState();
+
+      if (payload.actorId && String(payload.actorId) === String(user?.id)) {
+        return;
+      }
+
+      const eventKey = `grp:${payload.groupId || ''}:${payload.reason || ''}:${
+        payload.actorId || ''
+      }:${Math.floor(Date.now() / 3000)}`;
+      if (!markSeen(eventKey)) return;
+
+      const actor = payload.actorName || 'A rider';
+      if (payload.reason === 'MEMBER_LEFT') {
+        showToast({
+          type: 'info',
+          title: 'Member left the group',
+          message: `${actor} left your ride group.`,
+          actionLabel: 'View',
+          onAction: () => setActiveTab('group'),
+          durationMs: 6500,
+        });
+      } else if (payload.reason === 'MATCHING_CLOSED') {
+        showToast({
+          type: 'info',
+          title: 'Group matching closed',
+          message: `${actor} marked the group ready to travel.`,
+        });
+      } else if (payload.reason === 'MATCHING_REOPENED') {
+        showToast({
+          type: 'info',
+          title: 'Matching reopened',
+          message: `${actor} reopened the group for new riders.`,
+        });
+      }
     };
 
     socket.on('notification:connection_request', handleIncomingRequest);

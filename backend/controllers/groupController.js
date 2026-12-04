@@ -60,6 +60,15 @@ async function closeGroupMatching(req, res) {
   });
 }
 
+async function reopenGroupMatching(req, res) {
+  const group = await groupService.reopenGroupMatching(req.user._id, req.params.id);
+
+  res.status(200).json({
+    success: true,
+    data: { group },
+  });
+}
+
 async function splitGroup(req, res) {
   const result = await groupService.splitGroup(req.user._id, req.params.id, req.body);
 
@@ -76,5 +85,6 @@ module.exports = {
   getGroupById,
   leaveGroup,
   closeGroupMatching,
+  reopenGroupMatching,
   splitGroup,
 };

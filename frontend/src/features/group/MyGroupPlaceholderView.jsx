@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Lock, LogOut, MessageSquare, Navigation, Search, Users, X } from 'lucide-react';
+import { Check, Lock, LogOut, MessageSquare, Navigation, RotateCcw, Search, Users, X } from 'lucide-react';
 import { connectionApi, groupApi } from '../../api/endpoints';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -123,18 +123,27 @@ export function MyGroupPlaceholderView({
             }
 
             const isPeer = conn.connectionType === 'REQUEST_TO_REQUEST';
+            const isSuggestion = conn.direction === 'MATCH_SUGGESTION';
             const routeSource = isPeer
               ? isInitiator
                 ? conn.targetRequestId
                 : conn.travelRequestId
-              : conn.travelRequestId || conn.travelGroupId;
+              : isInitiator && conn.travelGroupId
+                ? conn.travelGroupId
+                : conn.travelRequestId || conn.travelGroupId;
+
+            const routeText = `${routeSource?.pickupLocation?.address || ''} → ${
+              routeSource?.destination?.address || 'Compatible ride'
+            }`;
 
             const label =
               conn.connectionType === 'GROUP_TO_GROUP'
                 ? 'Compatible group merge suggestion'
-                : `${conn.requesterId?.name || 'Traveler'} · ${
-                    routeSource?.pickupLocation?.address || ''
-                  } → ${routeSource?.destination?.address || 'Compatible ride'}`;
+                : isSuggestion && isInitiator && !activeGroup
+                  ? `Suggested open group · ${routeText}`
+                  : isInitiator && !activeGroup
+                    ? `Your join request · ${routeText}`
+                    : `${conn.requesterId?.name || 'Traveler'} · ${routeText}`;
 
             return (
               <div
@@ -144,7 +153,11 @@ export function MyGroupPlaceholderView({
                 <div className="min-w-0 flex-1 text-xs">
                   <div className="mb-1 flex items-center gap-1.5">
                     <Badge tone={needsMyAccept ? 'green' : 'slate'}>
-                      {needsMyAccept ? 'Action needed' : 'Waiting for reply'}
+                      {isSuggestion && needsMyAccept
+                        ? 'Suggested match'
+                        : needsMyAccept
+                          ? 'Action needed'
+                          : 'Waiting for reply'}
                     </Badge>
                     {routeSource?.passengerCount && (
                       <span className="text-[11px] text-slate-500">
@@ -157,6 +170,11 @@ export function MyGroupPlaceholderView({
                   {routeSource?.expectedDeparture && (
                     <p className="text-slate-500">
                       Start {formatTime(routeSource.expectedDeparture)}
+                    </p>
+                  )}
+                  {(routeSource?.pickupNote || conn.travelRequestId?.pickupNote) && (
+                    <p className="mt-1 rounded-xl bg-[#f2f7f4] px-2 py-1 text-[11px] font-medium text-emerald-900">
+                      Note: “{routeSource?.pickupNote || conn.travelRequestId?.pickupNote}”
                     </p>
                   )}
                 </div>
@@ -248,6 +266,10 @@ export function MyGroupPlaceholderView({
   const totalPassengers = activeMembers.reduce((sum, m) => sum + (m.passengerCount || 1), 0);
   const openSlots = Math.max(0, (activeGroup.maxMembers || 4) - totalPassengers);
   const canStartJourney = activeGroup.status === 'READY' || activeGroup.status === 'ACTIVE';
+  const canReopenMatching =
+    activeGroup.status === 'READY' &&
+    (!activeGroup.matchingWindowEndsAt ||
+      new Date(activeGroup.matchingWindowEndsAt).getTime() > Date.now());
 
   const handleLeave = async () => {
     setBusy(true);
@@ -263,11 +285,36 @@ export function MyGroupPlaceholderView({
     }
   };
 
-  const handleCloseMatching = async () => {
+  const handleReopenMatching = async (groupId = activeGroup._id) => {
     setBusy(true);
     try {
-      await groupApi.closeMatching(activeGroup._id);
-      showToast({ type: 'success', title: 'Group ready for journey' });
+      await groupApi.reopenMatching(groupId);
+      showToast({
+        type: 'info',
+        title: 'Matching reopened',
+        message: 'Other riders can discover and join your group again.',
+      });
+      await Promise.all([onGroupChanged(), loadPendingConnections()]);
+    } catch (error) {
+      showToast({ type: 'error', title: 'Could not reopen matching', message: error.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCloseMatching = async () => {
+    const targetGroupId = activeGroup._id;
+    setBusy(true);
+    try {
+      await groupApi.closeMatching(targetGroupId);
+      showToast({
+        type: 'success',
+        title: 'Matching closed',
+        message: 'Group is ready for journey.',
+        actionLabel: 'Undo',
+        onAction: () => handleReopenMatching(targetGroupId),
+        durationMs: 8000,
+      });
       await onGroupChanged();
     } catch (error) {
       showToast({ type: 'error', title: 'Action failed', message: error.message });
@@ -337,6 +384,17 @@ export function MyGroupPlaceholderView({
             <Button size="sm" variant="outline" loading={busy} onClick={handleCloseMatching}>
               <Lock className="h-3.5 w-3.5" />
               Close matching
+            </Button>
+          )}
+          {canReopenMatching && (
+            <Button
+              size="sm"
+              variant="outline"
+              loading={busy}
+              onClick={() => handleReopenMatching(activeGroup._id)}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reopen matching
             </Button>
           )}
           <Button

@@ -54,6 +54,7 @@ function summarizeRequestForMatch(request, metrics = {}) {
     destination: request.destination,
     expectedDeparture: request.expectedDeparture,
     maxWaitingTime: request.maxWaitingTime,
+    pickupNote: request.pickupNote || null,
     ...metrics,
   };
 }
@@ -200,8 +201,8 @@ async function findMatchesForRequest(requestOrId, options = {}) {
       ],
     })
       .populate('requesterId', 'name userType affiliation')
-      .populate('travelRequestId', 'pickupLocation destination expectedDeparture passengerCount')
-      .populate('targetRequestId', 'createdBy pickupLocation destination expectedDeparture passengerCount')
+      .populate('travelRequestId', 'pickupLocation destination expectedDeparture passengerCount pickupNote')
+      .populate('targetRequestId', 'createdBy pickupLocation destination expectedDeparture passengerCount pickupNote')
       .populate('travelGroupId', 'pickupLocation destination expectedDeparture maxMembers members'),
   ]);
 

@@ -187,6 +187,7 @@ async function createConnection(userId, payload = {}) {
       pickupAddress: myRequest.pickupLocation?.address || null,
       destinationAddress: myRequest.destination?.address || null,
       passengerCount: myRequest.passengerCount,
+      pickupNote: myRequest.pickupNote || null,
     });
     return created;
   }
@@ -214,6 +215,22 @@ async function createConnection(userId, payload = {}) {
     Math.min(myRequest.expiresAt.getTime(), group.matchingWindowEndsAt.getTime())
   );
 
+  // If the matching sweep already created a PENDING MATCH_SUGGESTION, promote requester approval
+  const existingSuggestion = await ConnectionRequest.findOne({
+    connectionType: 'REQUEST_TO_GROUP',
+    travelGroupId: group._id,
+    requesterId: userId,
+    status: 'PENDING',
+    direction: 'MATCH_SUGGESTION',
+  });
+  if (existingSuggestion) {
+    if (!existingSuggestion.requesterAccepted) {
+      const result = await respondToConnection(userId, String(existingSuggestion._id), 'ACCEPT');
+      return result.connection || existingSuggestion;
+    }
+    throw new AppError(409, 'You already have a pending request for this group', 'CONNECTION_EXISTS');
+  }
+
   try {
     const created = await ConnectionRequest.create({
       connectionType: 'REQUEST_TO_GROUP',
@@ -234,6 +251,7 @@ async function createConnection(userId, payload = {}) {
       pickupAddress: myRequest.pickupLocation?.address || null,
       destinationAddress: myRequest.destination?.address || null,
       passengerCount: myRequest.passengerCount,
+      pickupNote: myRequest.pickupNote || null,
     });
     return created;
   } catch (error) {
@@ -277,8 +295,8 @@ async function listMyConnections(userId, { status = 'PENDING' } = {}) {
     .sort({ createdAt: -1 })
     .limit(50)
     .populate('requesterId', 'name userType affiliation profileImage')
-    .populate('travelRequestId', 'passengerCount pickupLocation destination expectedDeparture maxWaitingTime status')
-    .populate('targetRequestId', 'createdBy passengerCount pickupLocation destination expectedDeparture maxWaitingTime status')
+    .populate('travelRequestId', 'passengerCount pickupLocation destination expectedDeparture maxWaitingTime status pickupNote')
+    .populate('targetRequestId', 'createdBy passengerCount pickupLocation destination expectedDeparture maxWaitingTime status pickupNote')
     .populate('travelGroupId', 'pickupLocation destination expectedDeparture maxMembers status members')
     .populate('sourceGroupId', 'pickupLocation destination expectedDeparture maxMembers status members');
 }

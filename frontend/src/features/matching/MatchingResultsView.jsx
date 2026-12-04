@@ -259,6 +259,7 @@ export function MatchingResultsView({
                 const needsMyAccept = !mySideAccepted;
 
                 const isPeer = conn.connectionType === 'REQUEST_TO_REQUEST';
+                const isSuggestion = conn.direction === 'MATCH_SUGGESTION';
                 const peerRoute = isInitiator ? conn.targetRequestId : conn.travelRequestId;
                 const groupObj = conn.travelGroupId;
                 const routeObj = isPeer ? peerRoute : groupObj;
@@ -267,14 +268,20 @@ export function MatchingResultsView({
                 return (
                   <Card key={conn._id} className="border-emerald-200 bg-white p-5 shadow-sm">
                     <Badge tone="green">
-                      {needsMyAccept ? 'Match found' : 'Request pending'}
+                      {isSuggestion && needsMyAccept
+                        ? 'Suggested match'
+                        : needsMyAccept
+                          ? 'Match found'
+                          : 'Request pending'}
                     </Badge>
 
                     <h3 className="mt-3 text-lg font-extrabold text-[#0b1f16]">
                       {needsMyAccept
-                        ? peerName
-                          ? `${peerName} wants to share this ride`
-                          : 'A seat is held for you'
+                        ? isSuggestion
+                          ? 'Compatible group found for your route'
+                          : peerName
+                            ? `${peerName} wants to share this ride`
+                            : 'A seat is held for you'
                         : routeObj?.destination?.address || 'Compatible group'}
                     </h3>
                     <p className="mt-0.5 text-xs text-slate-500">
@@ -290,6 +297,12 @@ export function MatchingResultsView({
                         {isPeer && routeObj.passengerCount
                           ? ` · ${routeObj.passengerCount} ${routeObj.passengerCount === 1 ? 'seat' : 'seats'}`
                           : ''}
+                      </p>
+                    )}
+
+                    {(routeObj?.pickupNote || conn.travelRequestId?.pickupNote) && (
+                      <p className="mt-1.5 rounded-xl bg-[#f2f7f4] px-2.5 py-1.5 text-xs font-medium text-emerald-900">
+                        Note: “{routeObj?.pickupNote || conn.travelRequestId?.pickupNote}”
                       </p>
                     )}
 
@@ -395,15 +408,30 @@ export function MatchingResultsView({
             ) : (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {compatibleGroups.map((group) => {
-                  const isPending = pendingByGroupId.has(group.groupId);
+                  const existingConn = pendingByGroupId.get(group.groupId);
+                  const needsAcceptSuggestion =
+                    Boolean(existingConn) && !existingConn.requesterAccepted;
                   return (
                     <GroupCard
                       key={group.groupId}
                       group={group}
-                      actionLabel={isPending ? 'Pending' : 'Join'}
-                      actionDisabled={isPending}
-                      actionLoading={busyKey === `group:${group.groupId}`}
-                      onAction={handleRequestJoinGroup}
+                      actionLabel={
+                        needsAcceptSuggestion
+                          ? 'Accept match'
+                          : existingConn
+                            ? 'Pending'
+                            : 'Join'
+                      }
+                      actionDisabled={Boolean(existingConn) && !needsAcceptSuggestion}
+                      actionLoading={
+                        busyKey === `group:${group.groupId}` ||
+                        (existingConn && busyKey === `conn:${existingConn._id}`)
+                      }
+                      onAction={() =>
+                        needsAcceptSuggestion
+                          ? handleConnectionDecision(existingConn._id, 'accept')
+                          : handleRequestJoinGroup(group)
+                      }
                     />
                   );
                 })}
@@ -439,6 +467,11 @@ export function MatchingResultsView({
                           <p className="break-words text-xs text-slate-500">
                             From {peer.pickupLocation?.address}
                           </p>
+                          {peer.pickupNote && (
+                            <p className="mt-1.5 rounded-xl bg-[#f2f7f4] px-2.5 py-1 text-[11px] font-medium text-emerald-900">
+                              “{peer.pickupNote}”
+                            </p>
+                          )}
                         </div>
                         <Badge tone="slate" className="shrink-0">
                           {peer.passengerCount} {peer.passengerCount === 1 ? 'seat' : 'seats'}
