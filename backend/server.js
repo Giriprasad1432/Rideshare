@@ -5,6 +5,7 @@ const cors = require('cors');
 const express = require('express');
 const mongoose = require('mongoose');
 const connectDB = require('./config/db');
+const { getCorsOptions, resolveTrustProxy } = require('./config/network');
 require('./models');
 
 const authRoutes = require('./routes/authRoutes');
@@ -20,12 +21,8 @@ const { notFoundHandler, errorHandler } = require('./middleware/errorHandler');
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
 
-app.use(
-  cors({
-    origin: process.env.CORS_ORIGIN || 'http://localhost:5173',
-    credentials: true,
-  })
-);
+app.set('trust proxy', resolveTrustProxy());
+app.use(cors(getCorsOptions()));
 app.use(express.json());
 
 app.get('/health', (req, res) => {

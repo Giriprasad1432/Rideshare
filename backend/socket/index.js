@@ -5,6 +5,7 @@ const TravelGroup = require('../models/TravelGroup');
 const tokenService = require('../services/tokenService');
 const messageService = require('../services/messageService');
 const journeyService = require('../services/journeyService');
+const { getCorsOptions } = require('../config/network');
 const { setIO, getIO, userRoom, groupRoom, emitToUser, emitToGroup } = require('./emitter');
 
 function extractSocketToken(socket) {
@@ -23,10 +24,7 @@ function extractSocketToken(socket) {
 
 function initSocketServer(httpServer) {
   const io = new Server(httpServer, {
-    cors: {
-      origin: process.env.CORS_ORIGIN || 'http://localhost:5173',
-      credentials: true,
-    },
+    cors: getCorsOptions(),
   });
   setIO(io);
 
