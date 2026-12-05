@@ -1,14 +1,16 @@
+const crypto = require('crypto');
 const mongoose = require('mongoose');
 const Journey = require('../models/Journey');
 const TravelGroup = require('../models/TravelGroup');
 const TravelRequest = require('../models/TravelRequest');
 const ConnectionRequest = require('../models/ConnectionRequest');
+const User = require('../models/User');
 const { isValidLngLat } = require('../models/schemas/locationSchema');
 const AppError = require('../utils/AppError');
 const { haversineDistanceMeters } = require('../utils/geo');
 const { runWithOptionalTransaction } = require('../utils/transaction');
-const { postSystemMessage } = require('./messageService');
-const { emitToGroup } = require('../socket/emitter');
+const { postSystemMessage, postSosMessage } = require('./messageService');
+const { emitToGroup, emitToUser } = require('../socket/emitter');
 
 function ensureValidId(id, label) {
   if (!mongoose.isValidObjectId(id)) {
@@ -17,12 +19,159 @@ function ensureValidId(id, label) {
 }
 
 async function startJourney(userId, payload = {}) {
-  const { groupId, startMethod = 'GPS', coordinates, pickupConfirmed } = payload;
+  const {
+    groupId,
+    coordinates,
+    pickupConfirmed = false,
+    confirmWarnings = false,
+  } = payload;
   ensureValidId(groupId, 'groupId');
 
-  if (!['GPS', 'MANUAL'].includes(startMethod)) {
-    throw new AppError(400, 'startMethod must be GPS or MANUAL', 'INVALID_START_METHOD');
+  const preCheck = await (async () => {
+    const group = await TravelGroup.findById(groupId).populate(
+      'members.userId',
+      'name userType affiliation'
+    );
+    if (!group) {
+      throw new AppError(404, 'Travel group not found', 'GROUP_NOT_FOUND');
+    }
+
+    if (!group.isActiveMember(userId)) {
+      throw new AppError(403, 'Only group members can view or start the journey', 'FORBIDDEN');
+    }
+
+    if (String(group.createdBy) !== String(userId)) {
+      throw new AppError(403, 'Only the group organizer can start the journey', 'FORBIDDEN');
+    }
+
+    if (group.status !== 'READY') {
+      throw new AppError(
+        409,
+        group.status === 'FORMING'
+          ? 'Close matching before starting the journey'
+          : `Cannot start journey when group status is ${group.status}`,
+        'INVALID_GROUP_STATE'
+      );
+    }
+
+    const existingActive = await Journey.findOne({
+      groupId: group._id,
+      status: { $in: ['NOT_STARTED', 'IN_PROGRESS'] },
+    });
+    if (existingActive) {
+      throw new AppError(409, 'An active journey already exists for this group', 'JOURNEY_EXISTS');
+    }
+
+    const allowedRadiusMeters = group.pickupRadiusMeters || 1000;
+    const pickupCoords = group.pickupLocation.coordinates.coordinates;
+
+    // 1. Evaluate organizer location
+    let organizerCheck;
+    if (isValidLngLat(coordinates)) {
+      const distanceMeters = Math.round(haversineDistanceMeters(coordinates, pickupCoords));
+      const withinGeofence = distanceMeters <= allowedRadiusMeters;
+      organizerCheck = {
+        userId: String(userId),
+        verified: withinGeofence,
+        status: withinGeofence ? 'WITHIN_GEOFENCE' : 'OUTSIDE_GEOFENCE',
+        reason: withinGeofence ? null : 'OUTSIDE_GEOFENCE',
+        distanceMeters,
+        coordinates: [coordinates[0], coordinates[1]],
+      };
+    } else {
+      organizerCheck = {
+        userId: String(userId),
+        verified: false,
+        status: 'LOCATION_UNAVAILABLE',
+        reason: 'LOCATION_UNAVAILABLE',
+        distanceMeters: null,
+        coordinates: null,
+      };
+    }
+
+    // 2. Evaluate all other active passengers using their latest checked-in coordinates
+    const passengerChecks = [];
+    const locationWarnings = [];
+
+    for (const member of group.members) {
+      if (member.status !== 'ACTIVE') continue;
+      const memberProfile = member.userId || {};
+      const memberId = String(memberProfile._id || member.userId);
+      if (memberId === String(userId)) continue;
+
+      const memberName = memberProfile.name || 'Rider';
+      const lastCoords = member.lastKnownLocation?.coordinates;
+
+      if (isValidLngLat(lastCoords)) {
+        const distanceMeters = Math.round(haversineDistanceMeters(lastCoords, pickupCoords));
+        if (distanceMeters <= allowedRadiusMeters) {
+          passengerChecks.push({
+            userId: memberId,
+            name: memberName,
+            status: 'WITHIN_GEOFENCE',
+            distanceMeters,
+          });
+        } else {
+          passengerChecks.push({
+            userId: memberId,
+            name: memberName,
+            status: 'OUTSIDE_GEOFENCE',
+            reason: 'OUTSIDE_GEOFENCE',
+            distanceMeters,
+          });
+          locationWarnings.push({
+            userId: memberId,
+            reason: 'OUTSIDE_GEOFENCE',
+            distanceMeters,
+          });
+        }
+      } else {
+        passengerChecks.push({
+          userId: memberId,
+          name: memberName,
+          status: 'LOCATION_UNAVAILABLE',
+          reason: 'LOCATION_UNAVAILABLE',
+          distanceMeters: null,
+        });
+        locationWarnings.push({
+          userId: memberId,
+          reason: 'LOCATION_UNAVAILABLE',
+          distanceMeters: null,
+        });
+      }
+    }
+
+    return {
+      group,
+      allowedRadiusMeters,
+      organizerCheck,
+      passengerChecks,
+      locationWarnings,
+    };
+  })();
+
+  const { organizerCheck, passengerChecks, locationWarnings, allowedRadiusMeters } = preCheck;
+  const hasAnyIssues = !organizerCheck.verified || locationWarnings.length > 0;
+
+  if (!confirmWarnings && hasAnyIssues) {
+    return {
+      started: false,
+      requiresConfirmation: true,
+      allowedRadiusMeters,
+      organizerCheck,
+      passengerChecks,
+    };
   }
+
+  if (!organizerCheck.verified && !pickupConfirmed && !confirmWarnings) {
+    throw new AppError(
+      400,
+      'Manual pickup confirmation is required when organizer GPS is outside the geofence or unavailable',
+      'PICKUP_CONFIRMATION_REQUIRED'
+    );
+  }
+
+  const effectiveStartMethod = organizerCheck.verified ? 'GPS' : 'MANUAL';
 
   const result = await runWithOptionalTransaction(async (session) => {
     const opts = session ? { session } : {};
@@ -31,63 +180,8 @@ async function startJourney(userId, payload = {}) {
       throw new AppError(404, 'Travel group not found', 'GROUP_NOT_FOUND');
     }
 
-    if (!group.isActiveMember(userId)) {
-      throw new AppError(403, 'Only active group members can start the journey', 'FORBIDDEN');
-    }
-
-    if (!['FORMING', 'READY'].includes(group.status)) {
-      throw new AppError(
-        409,
-        `Cannot start journey when group status is ${group.status}`,
-        'INVALID_GROUP_STATE'
-      );
-    }
-
-    const existingActive = await Journey.findOne({
-      groupId: group._id,
-      status: { $in: ['NOT_STARTED', 'IN_PROGRESS'] },
-    }).session(session);
-
-    if (existingActive) {
-      throw new AppError(409, 'An active journey already exists for this group', 'JOURNEY_EXISTS');
-    }
-
-    let initialCoordinates;
-    if (startMethod === 'GPS') {
-      if (!isValidLngLat(coordinates)) {
-        throw new AppError(
-          400,
-          'Valid GPS [longitude, latitude] coordinates are required when startMethod is GPS',
-          'INVALID_COORDINATES'
-        );
-      }
-
-      const allowedRadiusMeters = group.pickupRadiusMeters || 1000;
-      const distanceMeters = Math.round(
-        haversineDistanceMeters(coordinates, group.pickupLocation.coordinates.coordinates)
-      );
-
-      if (distanceMeters > allowedRadiusMeters) {
-        throw new AppError(
-          400,
-          `You are ${distanceMeters}m away from the pickup area (limit ${allowedRadiusMeters}m). Move closer or use MANUAL pickup confirmation.`,
-          'OUTSIDE_PICKUP_GEOFENCE',
-          { distanceMeters, allowedRadiusMeters }
-        );
-      }
-
-      initialCoordinates = [coordinates[0], coordinates[1]];
-    } else {
-      if (pickupConfirmed !== true) {
-        throw new AppError(
-          400,
-          'pickupConfirmed must be true when using MANUAL startMethod',
-          'PICKUP_CONFIRMATION_REQUIRED'
-        );
-      }
-      initialCoordinates = isValidLngLat(coordinates)
-        ? [coordinates[0], coordinates[1]]
-        : [...group.pickupLocation.coordinates.coordinates];
+    if (group.status !== 'READY') {
+      throw new AppError(409, 'Group must be in READY state to start journey', 'INVALID_GROUP_STATE');
     }
 
     const now = new Date();
@@ -96,18 +190,13 @@ async function startJourney(userId, payload = {}) {
         {
           groupId: group._id,
           startedBy: userId,
-          startMethod,
+          startMethod: effectiveStartMethod,
           status: 'IN_PROGRESS',
           startedAt: now,
           endedAt: null,
-          memberLocations: [
-            {
-              userId,
-              coordinates: initialCoordinates,
-              updatedAt: now,
-              pickupConfirmed: true,
-            },
-          ],
+          memberLocations: [],
+          startedWithLocationWarnings: locationWarnings.length > 0 || !organizerCheck.verified,
+          locationWarnings,
         },
       ],
       opts
@@ -129,25 +218,37 @@ async function startJourney(userId, payload = {}) {
 
     const systemMessage = await postSystemMessage(
       group._id,
-      `Journey started (${startMethod}).`,
+      `Journey started (${effectiveStartMethod}).`,
       session
     );
 
-    return { journey, group, systemMessage };
+    const remainingUserIds = group.members
+      .filter((m) => m.status === 'ACTIVE')
+      .map((m) => String(m.userId));
+
+    return { journey, group, systemMessage, remainingUserIds };
   });
+
+  const hydratedJourney = await Journey.findById(result.journey._id)
+    .populate('startedBy', 'name userType affiliation profileImage')
+    .populate('memberLocations.userId', 'name userType affiliation profileImage');
 
   emitToGroup(groupId, 'chat:message', result.systemMessage);
   emitToGroup(groupId, 'journey:started', {
-    journey: result.journey,
+    journey: hydratedJourney,
     groupId: String(groupId),
   });
-  emitToGroup(groupId, 'notification:group_updated', {
+  const groupEvent = {
     groupId: String(groupId),
     reason: 'JOURNEY_STARTED',
     status: result.group.status,
-  });
+  };
+  emitToGroup(groupId, 'notification:group_updated', groupEvent);
+  for (const memberId of result.remainingUserIds) {
+    emitToUser(memberId, 'notification:group_updated', groupEvent);
+  }
 
-  return result.journey;
+  return { started: true, journey: hydratedJourney };
 }
 
 async function updateMemberLocation(userId, journeyId, payload = {}) {
@@ -168,7 +269,11 @@ async function updateMemberLocation(userId, journeyId, payload = {}) {
   }
 
   if (journey.status !== 'IN_PROGRESS') {
-    throw new AppError(409, 'Location updates are only allowed while journey is IN_PROGRESS', 'JOURNEY_NOT_IN_PROGRESS');
+    throw new AppError(
+      409,
+      'Location updates are only allowed while journey is IN_PROGRESS',
+      'JOURNEY_NOT_IN_PROGRESS'
+    );
   }
 
   const group = await TravelGroup.findById(journey.groupId).select('members');
@@ -221,18 +326,53 @@ async function updateMemberLocation(userId, journeyId, payload = {}) {
     throw new AppError(409, 'Journey is no longer in progress', 'JOURNEY_NOT_IN_PROGRESS');
   }
 
+  const sender = await User.findById(userId).select('name');
+
   const locationEvent = {
     journeyId: String(updated._id),
     groupId: String(updated.groupId),
     userId: String(userId),
+    userName: sender?.name || 'Rider',
     coordinates: cleanCoords,
     updatedAt: now,
+    sharing: true,
     ...(pickupConfirmed !== undefined ? { pickupConfirmed: Boolean(pickupConfirmed) } : {}),
   };
 
   emitToGroup(updated.groupId, 'journey:location_updated', locationEvent);
 
   return { journey: updated, locationUpdate: locationEvent };
+}
+
+async function stopSharingLocation(userId, journeyId) {
+  ensureValidId(journeyId, 'journeyId');
+
+  const journey = await Journey.findById(journeyId);
+  if (!journey) {
+    throw new AppError(404, 'Journey not found', 'JOURNEY_NOT_FOUND');
+  }
+
+  const group = await TravelGroup.findById(journey.groupId).select('members');
+  if (!group || !group.isActiveMember(userId)) {
+    throw new AppError(403, 'Only active group members can update sharing status', 'FORBIDDEN');
+  }
+
+  await Journey.updateOne(
+    { _id: journey._id },
+    { $pull: { memberLocations: { userId } } }
+  );
+
+  const locationEvent = {
+    journeyId: String(journey._id),
+    groupId: String(journey.groupId),
+    userId: String(userId),
+    coordinates: null,
+    sharing: false,
+    updatedAt: new Date(),
+  };
+
+  emitToGroup(journey.groupId, 'journey:location_updated', locationEvent);
+  return { stopped: true, locationUpdate: locationEvent };
 }
 
 async function getJourneyById(userId, journeyId) {
@@ -277,6 +417,177 @@ async function getJourneyByGroup(userId, groupId) {
     .populate('memberLocations.userId', 'name userType affiliation profileImage');
 }
 
+async function triggerSosAlert(userId, journeyId, payload = {}) {
+  ensureValidId(journeyId, 'journeyId');
+
+  const journey = await Journey.findById(journeyId);
+  if (!journey) {
+    throw new AppError(404, 'Journey not found', 'JOURNEY_NOT_FOUND');
+  }
+
+  if (journey.status !== 'IN_PROGRESS') {
+    throw new AppError(409, 'SOS alert can only be sent during an active journey', 'JOURNEY_NOT_IN_PROGRESS');
+  }
+
+  const group = await TravelGroup.findById(journey.groupId).select('members');
+  if (!group || !group.isActiveMember(userId)) {
+    throw new AppError(403, 'Only active group members can send SOS alerts', 'FORBIDDEN');
+  }
+
+  const userDoc = await User.findById(userId).select('name');
+  const senderName = userDoc?.name || 'A rider';
+
+  const latestMemberLoc = journey.memberLocations.find(
+    (m) => String(m.userId) === String(userId)
+  );
+  const coords = isValidLngLat(payload.coordinates)
+    ? [payload.coordinates[0], payload.coordinates[1]]
+    : latestMemberLoc && isValidLngLat(latestMemberLoc.coordinates)
+      ? latestMemberLoc.coordinates
+      : null;
+
+  const coordsText = coords
+    ? ` Last GPS: ${coords[1].toFixed(5)}, ${coords[0].toFixed(5)}.`
+    : ' GPS location is currently unavailable.';
+
+  const alertText = `Emergency alert! ${senderName} has requested assistance during this journey.${coordsText} Please check their location and contact them immediately.`;
+  const sosMessage = await postSosMessage(userId, journey.groupId, alertText);
+
+  const sosPayload = {
+    journeyId: String(journey._id),
+    groupId: String(journey.groupId),
+    userId: String(userId),
+    senderName,
+    coordinates: coords,
+    message: sosMessage,
+  };
+
+  emitToGroup(journey.groupId, 'chat:message', sosMessage);
+  emitToGroup(journey.groupId, 'journey:sos', sosPayload);
+  for (const member of group.members) {
+    if (member.status === 'ACTIVE' && String(member.userId) !== String(userId)) {
+      emitToUser(member.userId, 'journey:sos', sosPayload);
+    }
+  }
+
+  return sosPayload;
+}
+
+async function createShareLink(userId, journeyId) {
+  ensureValidId(journeyId, 'journeyId');
+
+  const journey = await Journey.findById(journeyId);
+  if (!journey) {
+    throw new AppError(404, 'Journey not found', 'JOURNEY_NOT_FOUND');
+  }
+
+  const group = await TravelGroup.findById(journey.groupId).select('members');
+  if (!group || !group.isActiveMember(userId)) {
+    throw new AppError(403, 'Only active group members can create a share link', 'FORBIDDEN');
+  }
+
+  if (!['NOT_STARTED', 'IN_PROGRESS'].includes(journey.status)) {
+    throw new AppError(409, 'Cannot share a completed or cancelled journey', 'JOURNEY_CLOSED');
+  }
+
+  const now = new Date();
+  const existingActive = journey.shareLinks.find(
+    (link) =>
+      String(link.createdBy) === String(userId) && !link.revokedAt && link.expiresAt > now
+  );
+
+  if (existingActive) {
+    return {
+      token: existingActive.token,
+      expiresAt: existingActive.expiresAt,
+    };
+  }
+
+  const token = crypto.randomBytes(24).toString('hex');
+  const expiresAt = new Date(now.getTime() + 12 * 60 * 60 * 1000);
+  journey.shareLinks.push({
+    token,
+    createdBy: userId,
+    createdAt: now,
+    revokedAt: null,
+    expiresAt,
+  });
+  await journey.save();
+
+  return { token, expiresAt };
+}
+
+async function revokeShareLinks(userId, journeyId) {
+  ensureValidId(journeyId, 'journeyId');
+
+  const journey = await Journey.findById(journeyId);
+  if (!journey) {
+    throw new AppError(404, 'Journey not found', 'JOURNEY_NOT_FOUND');
+  }
+
+  const group = await TravelGroup.findById(journey.groupId).select('members');
+  if (!group || !group.isActiveMember(userId)) {
+    throw new AppError(403, 'Only active group members can revoke share links', 'FORBIDDEN');
+  }
+
+  const now = new Date();
+  let revokedCount = 0;
+  for (const link of journey.shareLinks) {
+    if (String(link.createdBy) === String(userId) && !link.revokedAt) {
+      link.revokedAt = now;
+      revokedCount += 1;
+    }
+  }
+  await journey.save();
+
+  return { revoked: true, revokedCount };
+}
+
+async function getSharedTripByToken(token) {
+  if (typeof token !== 'string' || token.trim().length < 16) {
+    throw new AppError(404, 'Shared trip link is invalid', 'SHARE_LINK_INVALID');
+  }
+
+  const cleanToken = token.trim();
+  const journey = await Journey.findOne({ 'shareLinks.token': cleanToken });
+  if (!journey) {
+    throw new AppError(404, 'Shared trip link not found', 'SHARE_LINK_NOT_FOUND');
+  }
+
+  const now = new Date();
+  const link = journey.shareLinks.find((item) => item.token === cleanToken);
+  if (!link || link.revokedAt || link.expiresAt <= now) {
+    throw new AppError(410, 'This shared trip link has expired or been revoked', 'SHARE_LINK_REVOKED');
+  }
+
+  const group = await TravelGroup.findById(journey.groupId).select(
+    'pickupLocation destination expectedDeparture members status'
+  );
+  if (!group) {
+    throw new AppError(404, 'Trip details unavailable', 'GROUP_NOT_FOUND');
+  }
+
+  const passengerCount = group.members.reduce(
+    (sum, m) => (m.status === 'ACTIVE' ? sum + (m.passengerCount || 1) : sum),
+    0
+  );
+
+  return {
+    status: journey.status,
+    pickupLocation: group.pickupLocation,
+    destination: group.destination,
+    expectedDeparture: group.expectedDeparture,
+    passengerCount,
+    startedAt: journey.startedAt,
+    endedAt: journey.endedAt,
+    activeLocationCount: journey.memberLocations.length,
+    anonymizedLocations: journey.memberLocations.map((loc) => ({
+      coordinates: loc.coordinates,
+      updatedAt: loc.updatedAt,
+    })),
+  };
+}
+
 async function finishJourney(userId, journeyId, targetStatus) {
   ensureValidId(journeyId, 'journeyId');
 
@@ -306,6 +617,13 @@ async function finishJourney(userId, journeyId, targetStatus) {
     const now = new Date();
     journey.status = targetStatus;
     journey.endedAt = now;
+    // Automatically stop sharing live locations when the journey ends
+    journey.memberLocations = [];
+    for (const link of journey.shareLinks) {
+      if (!link.revokedAt && link.expiresAt > now) {
+        link.expiresAt = new Date(now.getTime() + 15 * 60 * 1000);
+      }
+    }
     await journey.save(opts);
 
     group.status = targetStatus;
@@ -325,8 +643,11 @@ async function finishJourney(userId, journeyId, targetStatus) {
 
     const text = targetStatus === 'COMPLETED' ? 'Journey completed.' : 'Journey cancelled.';
     const systemMessage = await postSystemMessage(group._id, text, session);
+    const activeUserIds = group.members
+      .filter((m) => m.status === 'ACTIVE')
+      .map((m) => String(m.userId));
 
-    return { journey, group, systemMessage };
+    return { journey, group, systemMessage, activeUserIds };
   });
 
   const groupId = String(result.group._id);
@@ -334,11 +655,15 @@ async function finishJourney(userId, journeyId, targetStatus) {
 
   emitToGroup(groupId, 'chat:message', result.systemMessage);
   emitToGroup(groupId, eventName, { journey: result.journey, groupId });
-  emitToGroup(groupId, 'notification:group_updated', {
+  const groupEvent = {
     groupId,
     reason: targetStatus === 'COMPLETED' ? 'JOURNEY_COMPLETED' : 'JOURNEY_CANCELLED',
     status: result.group.status,
-  });
+  };
+  emitToGroup(groupId, 'notification:group_updated', groupEvent);
+  for (const memberId of result.activeUserIds) {
+    emitToUser(memberId, 'notification:group_updated', groupEvent);
+  }
 
   return { journey: result.journey, group: result.group };
 }
@@ -354,8 +679,13 @@ async function cancelJourney(userId, journeyId) {
 module.exports = {
   startJourney,
   updateMemberLocation,
+  stopSharingLocation,
   getJourneyById,
   getJourneyByGroup,
+  triggerSosAlert,
+  createShareLink,
+  revokeShareLinks,
+  getSharedTripByToken,
   completeJourney,
   cancelJourney,
 };

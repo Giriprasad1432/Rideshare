@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 
 const { Schema } = mongoose;
 
-const MESSAGE_TYPES = ['TEXT', 'SYSTEM'];
+const MESSAGE_TYPES = ['TEXT', 'SYSTEM', 'SOS'];
 
 const messageSchema = new Schema(
   {
@@ -48,6 +48,7 @@ const messageSchema = new Schema(
 messageSchema.statics.TYPES = Object.freeze({
   TEXT: 'TEXT',
   SYSTEM: 'SYSTEM',
+  SOS: 'SOS',
 });
 
 // Load group chat history efficiently in chronological order

@@ -1,11 +1,11 @@
 const journeyService = require('../services/journeyService');
 
 async function startJourney(req, res) {
-  const journey = await journeyService.startJourney(req.user._id, req.body);
+  const result = await journeyService.startJourney(req.user._id, req.body);
 
-  res.status(201).json({
+  res.status(result.started ? 201 : 200).json({
     success: true,
-    data: { journey },
+    data: result,
   });
 }
 
@@ -15,6 +15,15 @@ async function updateLocation(req, res) {
     req.params.id,
     req.body
   );
+
+  res.status(200).json({
+    success: true,
+    data: result,
+  });
+}
+
+async function stopLocationSharing(req, res) {
+  const result = await journeyService.stopSharingLocation(req.user._id, req.params.id);
 
   res.status(200).json({
     success: true,
@@ -40,6 +49,42 @@ async function getJourneyByGroup(req, res) {
   });
 }
 
+async function sendSosAlert(req, res) {
+  const result = await journeyService.triggerSosAlert(req.user._id, req.params.id, req.body);
+
+  res.status(201).json({
+    success: true,
+    data: result,
+  });
+}
+
+async function createShareLink(req, res) {
+  const result = await journeyService.createShareLink(req.user._id, req.params.id);
+
+  res.status(201).json({
+    success: true,
+    data: result,
+  });
+}
+
+async function revokeShareLinks(req, res) {
+  const result = await journeyService.revokeShareLinks(req.user._id, req.params.id);
+
+  res.status(200).json({
+    success: true,
+    data: result,
+  });
+}
+
+async function getSharedTrip(req, res) {
+  const trip = await journeyService.getSharedTripByToken(req.params.token);
+
+  res.status(200).json({
+    success: true,
+    data: { trip },
+  });
+}
+
 async function completeJourney(req, res) {
   const result = await journeyService.completeJourney(req.user._id, req.params.id);
 
@@ -61,9 +106,13 @@ async function cancelJourney(req, res) {
 module.exports = {
   startJourney,
   updateLocation,
+  stopLocationSharing,
   getJourneyById,
   getJourneyByGroup,
+  sendSosAlert,
+  createShareLink,
+  revokeShareLinks,
+  getSharedTrip,
   completeJourney,
   cancelJourney,
 };
-

@@ -263,6 +263,8 @@ async function cancelRequest(userId, requestId) {
         if (remainingActive.length === 0 && ['FORMING', 'READY'].includes(group.status)) {
           group.status = 'CANCELLED';
           groupCancelled = true;
+        } else if (remainingActive.length > 0 && String(group.createdBy) === String(userId)) {
+          group.createdBy = remainingActive[0].userId;
         }
 
         await group.save(session ? { session } : {});

@@ -6,6 +6,8 @@ const ConnectionRequest = require('../models/ConnectionRequest');
 const User = require('../models/User');
 const AppError = require('../utils/AppError');
 const { runWithOptionalTransaction } = require('../utils/transaction');
+const { isValidLngLat } = require('../models/schemas/locationSchema');
+const { haversineDistanceMeters } = require('../utils/geo');
 const { postSystemMessage } = require('./messageService');
 const { emitToGroup, emitToUser } = require('../socket/emitter');
 
@@ -172,6 +174,9 @@ async function leaveGroup(userId, groupId, { reopenRequest = false } = {}) {
     if (remainingActive.length === 0) {
       group.status = 'CANCELLED';
       group.willingToConnect = false;
+    } else if (String(group.createdBy) === String(userId)) {
+      // Auto-transfer organizer role so the remaining group is never deadlocked
+      group.createdBy = remainingActive[0].userId;
     }
 
     await group.save(opts);
@@ -239,8 +244,8 @@ async function closeGroupMatching(userId, groupId) {
       throw new AppError(404, 'Travel group not found', 'GROUP_NOT_FOUND');
     }
 
-    if (!group.isActiveMember(userId)) {
-      throw new AppError(403, 'Only active group members can close matching', 'FORBIDDEN');
+    if (!group.isActiveMember(userId) || String(group.createdBy) !== String(userId)) {
+      throw new AppError(403, 'Only the group organizer can close matching', 'FORBIDDEN');
     }
 
     if (group.status !== 'FORMING') {
@@ -292,8 +297,8 @@ async function reopenGroupMatching(userId, groupId) {
       throw new AppError(404, 'Travel group not found', 'GROUP_NOT_FOUND');
     }
 
-    if (!group.isActiveMember(userId)) {
-      throw new AppError(403, 'Only active group members can reopen matching', 'FORBIDDEN');
+    if (!group.isActiveMember(userId) || String(group.createdBy) !== String(userId)) {
+      throw new AppError(403, 'Only the group organizer can reopen matching', 'FORBIDDEN');
     }
 
     if (group.status !== 'READY') {
@@ -449,6 +454,61 @@ async function splitGroup(userId, groupId, { memberUserIds } = {}) {
   return { originalGroup: result.originalGroup, newGroup: result.newGroup };
 }
 
+async function checkInAtPickup(userId, groupId, { coordinates } = {}) {
+  ensureValidId(groupId, 'groupId');
+
+  if (!isValidLngLat(coordinates)) {
+    throw new AppError(
+      400,
+      'Valid [longitude, latitude] coordinates are required to check in',
+      'INVALID_COORDINATES'
+    );
+  }
+
+  const group = await TravelGroup.findById(groupId);
+  if (!group) {
+    throw new AppError(404, 'Travel group not found', 'GROUP_NOT_FOUND');
+  }
+
+  if (!group.isActiveMember(userId)) {
+    throw new AppError(403, 'Only active group members can check in', 'FORBIDDEN');
+  }
+
+  if (!['FORMING', 'READY'].includes(group.status)) {
+    throw new AppError(409, 'Pickup check-in is only available before journey starts', 'INVALID_GROUP_STATE');
+  }
+
+  const now = new Date();
+  const cleanCoords = [coordinates[0], coordinates[1]];
+  for (const member of group.members) {
+    if (member.status === 'ACTIVE' && String(member.userId) === String(userId)) {
+      member.lastKnownLocation = {
+        coordinates: cleanCoords,
+        updatedAt: now,
+      };
+    }
+  }
+  await group.save();
+
+  const allowedRadiusMeters = group.pickupRadiusMeters || 1000;
+  const distanceMeters = Math.round(
+    haversineDistanceMeters(cleanCoords, group.pickupLocation.coordinates.coordinates)
+  );
+  const withinGeofence = distanceMeters <= allowedRadiusMeters;
+
+  const actorName = await getUserDisplayName(userId);
+  emitToGroup(groupId, 'notification:group_updated', {
+    groupId: String(groupId),
+    reason: 'PICKUP_CHECKIN',
+    actorId: String(userId),
+    actorName,
+    distanceMeters,
+    withinGeofence,
+  });
+
+  return { group, distanceMeters, allowedRadiusMeters, withinGeofence };
+}
+
 module.exports = {
   createGroupFromRequest,
   getMyActiveGroup,
@@ -457,4 +517,5 @@ module.exports = {
   closeGroupMatching,
   reopenGroupMatching,
   splitGroup,
+  checkInAtPickup,
 };

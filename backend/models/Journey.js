@@ -5,6 +5,55 @@ const { Schema } = mongoose;
 
 const JOURNEY_STATUSES = ['NOT_STARTED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'];
 const START_METHODS = ['GPS', 'MANUAL'];
+const LOCATION_WARNING_REASONS = ['OUTSIDE_GEOFENCE', 'LOCATION_UNAVAILABLE'];
+
+const locationWarningSchema = new Schema(
+  {
+    userId: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+    },
+    reason: {
+      type: String,
+      enum: LOCATION_WARNING_REASONS,
+      required: true,
+    },
+    distanceMeters: {
+      type: Number,
+      default: null,
+    },
+  },
+  { _id: false }
+);
+
+const shareLinkSchema = new Schema(
+  {
+    token: {
+      type: String,
+      required: true,
+    },
+    createdBy: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+    },
+    createdAt: {
+      type: Date,
+      default: Date.now,
+      required: true,
+    },
+    revokedAt: {
+      type: Date,
+      default: null,
+    },
+    expiresAt: {
+      type: Date,
+      required: true,
+    },
+  },
+  { _id: false }
+);
 
 const memberLocationSchema = new Schema(
   {
@@ -70,12 +119,26 @@ const journeySchema = new Schema(
       type: [memberLocationSchema],
       default: [],
     },
+    startedWithLocationWarnings: {
+      type: Boolean,
+      default: false,
+    },
+    locationWarnings: {
+      type: [locationWarningSchema],
+      default: [],
+    },
+    shareLinks: {
+      type: [shareLinkSchema],
+      default: [],
+    },
   },
   {
     collection: 'journeys',
     timestamps: true,
   }
 );
+
+journeySchema.index({ 'shareLinks.token': 1 });
 
 journeySchema.statics.STATUSES = Object.freeze({
   NOT_STARTED: 'NOT_STARTED',

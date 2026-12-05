@@ -138,6 +138,26 @@ function initSocketServer(httpServer) {
         }
       }
     });
+
+    socket.on('journey:stop_location', async (payload = {}, ack) => {
+      try {
+        const result = await journeyService.stopSharingLocation(
+          socket.userId,
+          payload.journeyId
+        );
+        if (typeof ack === 'function') {
+          ack({ ok: true, locationUpdate: result.locationUpdate });
+        }
+      } catch (error) {
+        if (typeof ack === 'function') {
+          ack({
+            ok: false,
+            error: error.message,
+            code: error.code || 'STOP_LOCATION_FAILED',
+          });
+        }
+      }
+    });
   });
 
   return io;

@@ -1,11 +1,30 @@
 const mongoose = require('mongoose');
-const { locationSchema } = require('./schemas/locationSchema');
+const { isValidLngLat, locationSchema } = require('./schemas/locationSchema');
 
 const { Schema } = mongoose;
 
 const TRAVEL_GROUP_STATUSES = ['FORMING', 'READY', 'ACTIVE', 'COMPLETED', 'CANCELLED'];
 const MEMBER_STATUSES = ['ACTIVE', 'LEFT', 'REMOVED'];
 const ACTIVE_GROUP_STATUSES = ['FORMING', 'READY', 'ACTIVE'];
+
+const memberLastLocationSchema = new Schema(
+  {
+    coordinates: {
+      type: [Number],
+      required: true,
+      validate: {
+        validator: isValidLngLat,
+        message: 'Coordinates must be [longitude, latitude] with valid bounds',
+      },
+    },
+    updatedAt: {
+      type: Date,
+      default: Date.now,
+      required: true,
+    },
+  },
+  { _id: false }
+);
 
 const groupMemberSchema = new Schema(
   {
@@ -32,6 +51,10 @@ const groupMemberSchema = new Schema(
       type: Date,
       default: Date.now,
       required: true,
+    },
+    lastKnownLocation: {
+      type: memberLastLocationSchema,
+      default: null,
     },
     status: {
       type: String,

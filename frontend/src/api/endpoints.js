@@ -39,8 +39,34 @@ export const groupApi = {
     apiRequest(`/groups/${id}/leave`, { method: 'POST', body: { reopenRequest } }),
   closeMatching: (id) => apiRequest(`/groups/${id}/close-matching`, { method: 'PATCH' }),
   reopenMatching: (id) => apiRequest(`/groups/${id}/reopen-matching`, { method: 'PATCH' }),
+  checkIn: (id, coordinates) =>
+    apiRequest(`/groups/${id}/checkin`, { method: 'POST', body: { coordinates } }),
   split: (id, memberUserIds) =>
     apiRequest(`/groups/${id}/split`, { method: 'POST', body: { memberUserIds } }),
+};
+
+export const messageApi = {
+  list: (groupId, params = {}) =>
+    apiRequest(`/groups/${groupId}/messages${buildQuery(params)}`),
+  send: (groupId, text) =>
+    apiRequest(`/groups/${groupId}/messages`, { method: 'POST', body: { text } }),
+};
+
+export const journeyApi = {
+  start: (payload) => apiRequest('/journeys/start', { method: 'POST', body: payload }),
+  getByGroup: (groupId) => apiRequest(`/journeys/group/${groupId}`),
+  getById: (id) => apiRequest(`/journeys/${id}`),
+  updateLocation: (id, payload) =>
+    apiRequest(`/journeys/${id}/location`, { method: 'PATCH', body: payload }),
+  stopLocation: (id) => apiRequest(`/journeys/${id}/location`, { method: 'DELETE' }),
+  sendSos: (id, payload = {}) =>
+    apiRequest(`/journeys/${id}/sos`, { method: 'POST', body: payload }),
+  createShare: (id) => apiRequest(`/journeys/${id}/share`, { method: 'POST' }),
+  revokeShare: (id) => apiRequest(`/journeys/${id}/share`, { method: 'DELETE' }),
+  getShared: (token) =>
+    apiRequest(`/journeys/shared/${encodeURIComponent(token)}`, { skipAuth: true }),
+  complete: (id) => apiRequest(`/journeys/${id}/complete`, { method: 'POST' }),
+  cancel: (id) => apiRequest(`/journeys/${id}/cancel`, { method: 'POST' }),
 };
 
 export const matchingApi = {

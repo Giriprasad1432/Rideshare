@@ -20,6 +20,19 @@ async function postSystemMessage(groupId, text, session = null) {
   return message;
 }
 
+async function postSosMessage(userId, groupId, text) {
+  const created = await Message.create({
+    groupId,
+    senderId: userId,
+    text,
+    messageType: 'SOS',
+  });
+  return Message.findById(created._id).populate(
+    'senderId',
+    'name userType affiliation profileImage'
+  );
+}
+
 async function sendTextMessage(userId, groupId, rawText) {
   if (!mongoose.isValidObjectId(groupId)) {
     throw new AppError(400, 'Invalid groupId', 'INVALID_GROUP_ID');
@@ -95,6 +108,7 @@ async function getGroupMessages(userId, groupId, { before, limit = 50 } = {}) {
 
 module.exports = {
   postSystemMessage,
+  postSosMessage,
   sendTextMessage,
   getGroupMessages,
 };

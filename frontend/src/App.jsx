@@ -6,8 +6,9 @@ import { SocketProvider, useSocket } from './context/SocketContext';
 import { ToastProvider, useToast } from './context/ToastContext';
 import { AuthModal } from './features/auth/AuthModal';
 import { ProfileView } from './features/auth/ProfileView';
-import { MyGroupPlaceholderView } from './features/group/MyGroupPlaceholderView';
+import { MyGroupView } from './features/group/MyGroupView';
 import { HomeView } from './features/home/HomeView';
+import { SharedTripView } from './features/journey/SharedTripView';
 import { MatchingResultsView } from './features/matching/MatchingResultsView';
 
 function getId(val) {
@@ -226,16 +227,77 @@ function RideshareApp() {
       }
     };
 
+    const handleJourneyStarted = (payload = {}) => {
+      syncUserTravelState();
+      const eventKey = `jstart:${payload.journey?._id || payload.groupId || ''}`;
+      if (!markSeen(eventKey)) return;
+      showToast({
+        type: 'success',
+        title: 'Journey started!',
+        message: 'Your ride group is now on the move.',
+        actionLabel: 'Open Group',
+        onAction: () => setActiveTab('group'),
+      });
+    };
+
+    const handleJourneyCompleted = (payload = {}) => {
+      syncUserTravelState();
+      const eventKey = `jdone:${payload.journey?._id || payload.groupId || ''}`;
+      if (!markSeen(eventKey)) return;
+      showToast({
+        type: 'success',
+        title: 'Journey completed',
+        message: 'Live location sharing has stopped automatically.',
+      });
+    };
+
+    const handleJourneyCancelled = (payload = {}) => {
+      syncUserTravelState();
+      const eventKey = `jcan:${payload.journey?._id || payload.groupId || ''}`;
+      if (!markSeen(eventKey)) return;
+      showToast({
+        type: 'info',
+        title: 'Journey cancelled',
+        message: 'The organizer ended the active journey.',
+      });
+    };
+
+    const handleJourneySos = (payload = {}) => {
+      const eventKey = `jsos:${payload.message?._id || `${payload.journeyId}:${payload.userId}:${Math.floor(Date.now() / 3000)}`}`;
+      if (!markSeen(eventKey)) return;
+      const who = payload.senderName || 'A rider';
+      const coords = Array.isArray(payload.coordinates)
+        ? ` (${payload.coordinates[1].toFixed(4)}, ${payload.coordinates[0].toFixed(4)})`
+        : '';
+      showToast({
+        type: 'error',
+        title: `EMERGENCY SOS · ${who}`,
+        message: `${who} requested urgent assistance${coords}.`,
+        actionLabel: 'Open Group',
+        onAction: () => setActiveTab('group'),
+        durationMs: 12000,
+      });
+      syncUserTravelState();
+    };
+
     socket.on('notification:connection_request', handleIncomingRequest);
     socket.on('notification:match_suggestion', handleMatchSuggestion);
     socket.on('notification:connection_updated', handleConnectionUpdated);
     socket.on('notification:group_updated', handleGroupUpdated);
+    socket.on('journey:started', handleJourneyStarted);
+    socket.on('journey:completed', handleJourneyCompleted);
+    socket.on('journey:cancelled', handleJourneyCancelled);
+    socket.on('journey:sos', handleJourneySos);
 
     return () => {
       socket.off('notification:connection_request', handleIncomingRequest);
       socket.off('notification:match_suggestion', handleMatchSuggestion);
       socket.off('notification:connection_updated', handleConnectionUpdated);
       socket.off('notification:group_updated', handleGroupUpdated);
+      socket.off('journey:started', handleJourneyStarted);
+      socket.off('journey:completed', handleJourneyCompleted);
+      socket.off('journey:cancelled', handleJourneyCancelled);
+      socket.off('journey:sos', handleJourneySos);
     };
   }, [socket, user?.id, showToast, syncUserTravelState]);
 
@@ -267,7 +329,7 @@ function RideshareApp() {
       )}
 
       {activeTab === 'group' && (
-        <MyGroupPlaceholderView
+        <MyGroupView
           activeGroup={activeGroup}
           activeRequest={activeRequest}
           onGroupChanged={syncUserTravelState}
@@ -289,6 +351,28 @@ function RideshareApp() {
 }
 
 export default function App() {
+  const [sharedTripToken, setSharedTripToken] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    return new URLSearchParams(window.location.search).get('trip') || '';
+  });
+
+  const handleExitSharedView = () => {
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('trip');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+    setSharedTripToken('');
+  };
+
+  if (sharedTripToken) {
+    return (
+      <ToastProvider>
+        <SharedTripView token={sharedTripToken} onExit={handleExitSharedView} />
+      </ToastProvider>
+    );
+  }
+
   return (
     <ToastProvider>
       <AuthProvider>
