@@ -102,9 +102,9 @@ export function AuthModal() {
       setStep('OTP');
       showToast({
         type: 'info',
-        title: 'OTP sent',
+        title: 'Verification code sent',
         message: data.devOtp
-          ? `Dev mode OTP: ${data.devOtp}`
+          ? `Test verification code: ${data.devOtp}`
           : `Enter the 6-digit code sent to ${data.target || (channel === 'email' ? email : phone)}.`,
       });
     } catch (error) {
@@ -159,9 +159,9 @@ export function AuthModal() {
       setStep('LINK_EMAIL_OTP');
       showToast({
         type: 'info',
-        title: 'Email OTP sent',
+        title: 'Verification code sent',
         message: data.devOtp
-          ? `Dev mode OTP: ${data.devOtp}`
+          ? `Test verification code: ${data.devOtp}`
           : `Enter the 6-digit code sent to ${data.email || linkEmail}.`,
       });
     } catch (error) {
@@ -231,26 +231,26 @@ export function AuthModal() {
 
   const titles = {
     INPUT: {
-      title: channel === 'email' ? 'Sign in with Email OTP' : 'Sign in with Phone OTP',
+      title: 'Sign in to Rideshare',
       subtitle:
         authModalState.reason ||
-        'Email OTP verification and a mobile number are required to coordinate rides.',
+        'Sign in with your email and mobile number to join or create rides.',
     },
     OTP: {
-      title: 'Enter 6-digit code',
-      subtitle: `We sent a verification code to ${activeTarget}.`,
+      title: 'Enter verification code',
+      subtitle: `We sent a 6-digit code to ${activeTarget}.`,
     },
     LINK_EMAIL: {
       title: 'Verify your email',
-      subtitle: 'Email OTP verification is required to complete your login.',
+      subtitle: 'Verify your email address to complete sign-in.',
     },
     LINK_EMAIL_OTP: {
-      title: 'Enter email OTP code',
+      title: 'Enter verification code',
       subtitle: `We sent a 6-digit verification code to ${linkEmail}.`,
     },
     PROFILE: {
       title: 'Complete your details',
-      subtitle: 'Name, verified email, and mobile number are required to ride.',
+      subtitle: 'Add your name and mobile number so group members can coordinate pickup.',
     },
   };
 
@@ -283,7 +283,7 @@ export function AuthModal() {
               }`}
             >
               <Mail className="h-3.5 w-3.5" />
-              Email OTP
+              Email
             </button>
             <button
               type="button"
@@ -298,7 +298,7 @@ export function AuthModal() {
               }`}
             >
               <Phone className="h-3.5 w-3.5" />
-              Phone OTP
+              Mobile
             </button>
           </div>
 
@@ -320,7 +320,7 @@ export function AuthModal() {
                   />
                 </div>
                 <p className="mt-1.5 text-[11px] text-slate-500">
-                  Free 6-digit OTP sent to your email. New accounts also enter a mobile number next.
+                  We will send a 6-digit verification code to your email.
                 </p>
               </div>
             ) : (
@@ -340,14 +340,13 @@ export function AuthModal() {
                   />
                 </div>
                 <p className="mt-1.5 text-[11px] text-slate-500">
-                  Include country code (e.g. +91). Required Email OTP will still be verified if not
-                  linked yet.
+                  Include country code (e.g. +91). You will verify your email next if needed.
                 </p>
               </div>
             )}
 
             <Button type="submit" loading={submitting} className="w-full" size="lg">
-              {channel === 'email' ? 'Send Email OTP' : 'Send Phone OTP'}
+              Send Verification Code
             </Button>
           </form>
         </div>
@@ -436,7 +435,7 @@ export function AuthModal() {
           </div>
 
           <Button type="submit" loading={submitting} className="w-full" size="lg">
-            Send Required Email OTP
+            Send Verification Code
           </Button>
 
           <button
@@ -558,7 +557,7 @@ export function AuthModal() {
               />
             </div>
             <p className="mt-1 text-[11px] text-slate-500">
-              Required for ride coordination (no SMS OTP needed).
+              Shared with your group members to coordinate pickup.
             </p>
           </div>
 

@@ -87,12 +87,12 @@ export function AppShell({
                 type="button"
                 onClick={() =>
                   openAuthModal({
-                    reason: 'Sign in with Email OTP and add your mobile number to create requests or join groups.',
+                    reason: 'Sign in with your email and mobile number to create requests or join groups.',
                   })
                 }
                 className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/90 px-3 py-1.5 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100"
               >
-                <span>Guest · Verify</span>
+                <span>Sign In</span>
               </button>
             )}
           </div>

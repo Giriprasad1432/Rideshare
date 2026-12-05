@@ -46,19 +46,19 @@ export function ProfileView({ activeRequest, onRequestChanged, onNavigate }) {
             {partialAccount ? 'Finish verifying your account' : 'Browsing as a guest'}
           </h1>
           <p className="mt-1 text-xs text-slate-500">
-            Verify your email via OTP and enter your mobile number to create travel requests, join
-            groups, and access group chat.
+            Sign in with your email and mobile number to create ride requests, join groups, and
+            use group chat.
           </p>
           <Button
             className="mt-5 w-full"
             size="lg"
             onClick={() =>
               openAuthModal({
-                reason: 'Email OTP verification and a mobile number are required to ride.',
+                reason: 'Sign in with your email and mobile number to join or host rides.',
               })
             }
           >
-            {partialAccount ? 'Complete Setup' : 'Sign In with Email OTP'}
+            {partialAccount ? 'Complete Setup' : 'Sign In'}
           </Button>
           {partialAccount && (
             <button
@@ -174,7 +174,7 @@ export function ProfileView({ activeRequest, onRequestChanged, onNavigate }) {
           <div>
             <div className="mb-1 flex items-center justify-between">
               <label className="text-xs font-semibold text-[#0b1f16]">Email</label>
-              <span className="text-[11px] font-semibold text-emerald-700">Email OTP verified</span>
+              <span className="text-[11px] font-semibold text-emerald-700">Verified</span>
             </div>
             <input
               type="email"

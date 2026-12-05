@@ -447,17 +447,17 @@ export function MyGroupView({
     return (
       <EmptyState
         icon={<Users className="h-6 w-6" />}
-        title="Verify your phone to view My Group"
-        description="Guests can browse available groups on Home. Verify via OTP to join a group and coordinate."
+        title="Sign in to view My Group"
+        description="Guests can browse open groups on Home. Sign in to join a group, chat, and coordinate pickups."
         action={
           <Button
             onClick={() =>
               openAuthModal({
-                reason: 'Verify your phone number to access your group and chat.',
+                reason: 'Sign in to access your group and chat.',
               })
             }
           >
-            Verify Phone Number
+            Sign In
           </Button>
         }
       />

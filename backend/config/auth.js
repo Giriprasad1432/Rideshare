@@ -21,6 +21,12 @@ const smtpSecure =
   process.env.SMTP_SECURE !== undefined
     ? process.env.SMTP_SECURE === 'true'
     : smtpPort === 465;
+const emailFrom = (
+  process.env.EMAIL_FROM ||
+  process.env.SMTP_FROM ||
+  smtpUser ||
+  'Rideshare <no-reply@rideshare.local>'
+).trim();
 
 module.exports = {
   isProd,
@@ -35,13 +41,16 @@ module.exports = {
   otpMaxAttempts: Number(process.env.OTP_MAX_ATTEMPTS) || 5,
   otpResendCooldownSeconds: Number(process.env.OTP_RESEND_COOLDOWN_SECONDS) || 60,
   otpEchoDev: !isProd && process.env.OTP_ECHO_DEV !== 'false',
+  emailFrom,
+  emailWebhookUrl: (process.env.EMAIL_WEBHOOK_URL || '').trim(),
+  emailWebhookSecret: (process.env.EMAIL_WEBHOOK_SECRET || '').trim(),
   smtp: {
     host: smtpHost,
     port: smtpPort,
     secure: smtpSecure,
     user: smtpUser,
     pass: (process.env.SMTP_PASS || '').replace(/\s+/g, ''),
-    from: (process.env.SMTP_FROM || smtpUser || 'Rideshare <no-reply@rideshare.local>').trim(),
+    from: emailFrom,
     allowSelfSigned: !isProd && process.env.SMTP_ALLOW_SELF_SIGNED === 'true',
   },
 };
