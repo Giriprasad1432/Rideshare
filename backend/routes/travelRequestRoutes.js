@@ -1,10 +1,10 @@
 const express = require('express');
 const travelRequestController = require('../controllers/travelRequestController');
-const { requireVerifiedUser } = require('../middleware/authMiddleware');
+const { requireCompletedRider } = require('../middleware/authMiddleware');
 
 const router = express.Router();
 
-router.use(requireVerifiedUser);
+router.use(requireCompletedRider);
 
 router.post('/', travelRequestController.createRequest);
 router.get('/active', travelRequestController.getActiveRequest);

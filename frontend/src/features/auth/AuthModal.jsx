@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Phone, ShieldCheck, UserCheck } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Mail, Phone, ShieldCheck, UserCheck } from 'lucide-react';
 import { authApi } from '../../api/endpoints';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -14,11 +14,19 @@ const USER_TYPES = [
 ];
 
 export function AuthModal() {
-  const { authModalState, closeAuthModal, completeVerification, finishAuthFlow } = useAuth();
+  const { user, setUser, authModalState, closeAuthModal, completeVerification, finishAuthFlow, logout } =
+    useAuth();
   const { showToast } = useToast();
 
-  const [step, setStep] = useState('PHONE'); // PHONE | OTP | PROFILE
+  const userRef = useRef(user);
+  userRef.current = user;
+
+  const [channel, setChannel] = useState('email'); // email | phone
+  const [step, setStep] = useState('INPUT'); // INPUT | OTP | LINK_EMAIL | LINK_EMAIL_OTP | PROFILE
+
+  const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
+  const [linkEmail, setLinkEmail] = useState('');
   const [otp, setOtp] = useState('');
   const [devOtp, setDevOtp] = useState('');
   const [cooldown, setCooldown] = useState(0);
@@ -26,16 +34,40 @@ export function AuthModal() {
   const [errorMsg, setErrorMsg] = useState('');
 
   const [name, setName] = useState('');
+  const [profilePhone, setProfilePhone] = useState('');
   const [userType, setUserType] = useState('other');
   const [affiliation, setAffiliation] = useState('');
 
   useEffect(() => {
     if (!authModalState.open) {
-      setStep('PHONE');
+      setStep('INPUT');
+      setChannel('email');
       setOtp('');
       setDevOtp('');
       setErrorMsg('');
       setCooldown(0);
+      return;
+    }
+
+    const currentUser = userRef.current;
+    setErrorMsg('');
+    setOtp('');
+    setDevOtp('');
+
+    if (currentUser && !currentUser.emailVerified) {
+      setLinkEmail(currentUser.email || '');
+      setStep('LINK_EMAIL');
+    } else if (
+      currentUser &&
+      (!currentUser.profileCompleted || !currentUser.phone || !currentUser.name)
+    ) {
+      setName(currentUser.name || '');
+      setProfilePhone(currentUser.phone || '');
+      setUserType(currentUser.userType || 'other');
+      setAffiliation(currentUser.affiliation || '');
+      setStep('PROFILE');
+    } else {
+      setStep('INPUT');
     }
   }, [authModalState.open]);
 
@@ -45,13 +77,26 @@ export function AuthModal() {
     return () => clearInterval(timer);
   }, [cooldown]);
 
+  const populateProfileDraft = (nextUser) => {
+    setName(nextUser?.name || '');
+    setProfilePhone(nextUser?.phone || '');
+    setUserType(nextUser?.userType || 'other');
+    setAffiliation(nextUser?.affiliation || '');
+  };
+
   const handleSendOtp = async (e) => {
     e?.preventDefault();
     setErrorMsg('');
     setSubmitting(true);
     try {
-      const data = await authApi.sendOtp(phone);
-      setPhone(data.phone);
+      const payload = channel === 'email' ? { channel: 'email', email } : { channel: 'phone', phone };
+      const data = await authApi.sendOtp(payload);
+      if (channel === 'email') {
+        setEmail(data.email || email);
+      } else {
+        setPhone(data.phone || phone);
+      }
+      setOtp('');
       setDevOtp(data.devOtp || '');
       setCooldown(60);
       setStep('OTP');
@@ -60,7 +105,7 @@ export function AuthModal() {
         title: 'OTP sent',
         message: data.devOtp
           ? `Dev mode OTP: ${data.devOtp}`
-          : `Enter the 6-digit code sent to ${data.phone}.`,
+          : `Enter the 6-digit code sent to ${data.target || (channel === 'email' ? email : phone)}.`,
       });
     } catch (error) {
       setErrorMsg(error.message);
@@ -74,17 +119,72 @@ export function AuthModal() {
     setErrorMsg('');
     setSubmitting(true);
     try {
-      const data = await authApi.verifyOtp(phone, otp);
+      const payload =
+        channel === 'email'
+          ? { channel: 'email', email, otp }
+          : { channel: 'phone', phone, otp };
+      const data = await authApi.verifyOtp(payload);
       completeVerification(data);
 
-      if (data.user?.profileCompleted) {
-        showToast({ type: 'success', title: 'Phone verified', message: 'Welcome back!' });
-        finishAuthFlow(data.user);
-      } else {
-        setName(data.user?.name || '');
-        setUserType(data.user?.userType || 'other');
-        setAffiliation(data.user?.affiliation || '');
+      if (!data.user?.emailVerified) {
+        setLinkEmail(data.user?.email || '');
+        setOtp('');
+        setDevOtp('');
+        setCooldown(0);
+        setStep('LINK_EMAIL');
+      } else if (!data.user?.profileCompleted || !data.user?.phone || !data.user?.name) {
+        populateProfileDraft(data.user);
         setStep('PROFILE');
+      } else {
+        showToast({ type: 'success', title: 'Signed in', message: 'Welcome back!' });
+        finishAuthFlow(data.user);
+      }
+    } catch (error) {
+      setErrorMsg(error.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSendLinkEmailOtp = async (e) => {
+    e?.preventDefault();
+    setErrorMsg('');
+    setSubmitting(true);
+    try {
+      const data = await authApi.sendLinkEmailOtp(linkEmail);
+      setLinkEmail(data.email || linkEmail);
+      setOtp('');
+      setDevOtp(data.devOtp || '');
+      setCooldown(60);
+      setStep('LINK_EMAIL_OTP');
+      showToast({
+        type: 'info',
+        title: 'Email OTP sent',
+        message: data.devOtp
+          ? `Dev mode OTP: ${data.devOtp}`
+          : `Enter the 6-digit code sent to ${data.email || linkEmail}.`,
+      });
+    } catch (error) {
+      setErrorMsg(error.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleVerifyLinkEmailOtp = async (e) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setSubmitting(true);
+    try {
+      const data = await authApi.verifyLinkEmailOtp(linkEmail, otp);
+      setUser(data.user);
+
+      if (!data.user?.profileCompleted || !data.user?.phone || !data.user?.name) {
+        populateProfileDraft(data.user);
+        setStep('PROFILE');
+      } else {
+        showToast({ type: 'success', title: 'Email verified', message: 'You are ready to ride!' });
+        finishAuthFlow(data.user);
       }
     } catch (error) {
       setErrorMsg(error.message);
@@ -100,10 +200,15 @@ export function AuthModal() {
     try {
       const data = await authApi.updateProfile({
         name: name.trim(),
+        phone: profilePhone.trim(),
         userType,
         affiliation: affiliation.trim() || null,
       });
-      showToast({ type: 'success', title: 'Profile ready', message: 'You can now join and coordinate rides.' });
+      showToast({
+        type: 'success',
+        title: 'Account ready',
+        message: 'You can now join and coordinate rides.',
+      });
       finishAuthFlow(data.user);
     } catch (error) {
       setErrorMsg(error.message);
@@ -112,18 +217,40 @@ export function AuthModal() {
     }
   };
 
+  const handleSwitchAccount = async () => {
+    setErrorMsg('');
+    await logout();
+    setOtp('');
+    setDevOtp('');
+    setCooldown(0);
+    setChannel('email');
+    setStep('INPUT');
+  };
+
+  const activeTarget = channel === 'email' ? email : phone;
+
   const titles = {
-    PHONE: {
-      title: 'Verify your phone',
-      subtitle: authModalState.reason || 'Phone OTP verification unlocks requests, groups, and chat.',
+    INPUT: {
+      title: channel === 'email' ? 'Sign in with Email OTP' : 'Sign in with Phone OTP',
+      subtitle:
+        authModalState.reason ||
+        'Email OTP verification and a mobile number are required to coordinate rides.',
     },
     OTP: {
       title: 'Enter 6-digit code',
-      subtitle: `We sent a verification code to ${phone}.`,
+      subtitle: `We sent a verification code to ${activeTarget}.`,
+    },
+    LINK_EMAIL: {
+      title: 'Verify your email',
+      subtitle: 'Email OTP verification is required to complete your login.',
+    },
+    LINK_EMAIL_OTP: {
+      title: 'Enter email OTP code',
+      subtitle: `We sent a 6-digit verification code to ${linkEmail}.`,
     },
     PROFILE: {
-      title: 'Quick profile setup',
-      subtitle: 'Let fellow passengers know who is coordinating.',
+      title: 'Complete your details',
+      subtitle: 'Name, verified email, and mobile number are required to ride.',
     },
   };
 
@@ -140,31 +267,90 @@ export function AuthModal() {
         </div>
       )}
 
-      {step === 'PHONE' && (
-        <form onSubmit={handleSendOtp} className="space-y-4">
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold text-[#0b1f16]">
-              Mobile number
-            </label>
-            <div className="relative">
-              <Phone className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                type="tel"
-                required
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="+919876543210"
-                className="h-11 w-full rounded-2xl border border-emerald-950/10 bg-[#f2f7f4] pl-9 pr-3 text-sm text-[#0b1f16] focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/15"
-              />
-            </div>
-            <p className="mt-1.5 text-[11px] text-slate-500">
-              Include country code (e.g. +91). OTP confirms phone control, not identity.
-            </p>
+      {step === 'INPUT' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-[#f2f7f4] p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setChannel('email');
+                setErrorMsg('');
+              }}
+              className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition-all ${
+                channel === 'email'
+                  ? 'bg-white text-emerald-800 shadow-xs'
+                  : 'text-slate-500 hover:text-[#0b1f16]'
+              }`}
+            >
+              <Mail className="h-3.5 w-3.5" />
+              Email OTP
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setChannel('phone');
+                setErrorMsg('');
+              }}
+              className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition-all ${
+                channel === 'phone'
+                  ? 'bg-white text-emerald-800 shadow-xs'
+                  : 'text-slate-500 hover:text-[#0b1f16]'
+              }`}
+            >
+              <Phone className="h-3.5 w-3.5" />
+              Phone OTP
+            </button>
           </div>
-          <Button type="submit" loading={submitting} className="w-full" size="lg">
-            Send OTP
-          </Button>
-        </form>
+
+          <form onSubmit={handleSendOtp} className="space-y-4">
+            {channel === 'email' ? (
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-[#0b1f16]">
+                  Email address <span className="text-[#b91c1c]">*</span>
+                </label>
+                <div className="relative">
+                  <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@gmail.com"
+                    className="h-11 w-full rounded-2xl border border-emerald-950/10 bg-[#f2f7f4] pl-9 pr-3 text-sm text-[#0b1f16] focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/15"
+                  />
+                </div>
+                <p className="mt-1.5 text-[11px] text-slate-500">
+                  Free 6-digit OTP sent to your email. New accounts also enter a mobile number next.
+                </p>
+              </div>
+            ) : (
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-[#0b1f16]">
+                  Mobile number <span className="text-[#b91c1c]">*</span>
+                </label>
+                <div className="relative">
+                  <Phone className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="tel"
+                    required
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+919876543210"
+                    className="h-11 w-full rounded-2xl border border-emerald-950/10 bg-[#f2f7f4] pl-9 pr-3 text-sm text-[#0b1f16] focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/15"
+                  />
+                </div>
+                <p className="mt-1.5 text-[11px] text-slate-500">
+                  Include country code (e.g. +91). Required Email OTP will still be verified if not
+                  linked yet.
+                </p>
+              </div>
+            )}
+
+            <Button type="submit" loading={submitting} className="w-full" size="lg">
+              {channel === 'email' ? 'Send Email OTP' : 'Send Phone OTP'}
+            </Button>
+          </form>
+        </div>
       )}
 
       {step === 'OTP' && (
@@ -210,10 +396,13 @@ export function AuthModal() {
           <div className="flex items-center justify-between text-xs">
             <button
               type="button"
-              onClick={() => setStep('PHONE')}
+              onClick={() => {
+                setErrorMsg('');
+                setStep('INPUT');
+              }}
               className="font-medium text-slate-500 hover:text-[#0b1f16]"
             >
-              Change number
+              {channel === 'email' ? 'Change email' : 'Change number'}
             </button>
             <button
               type="button"
@@ -227,11 +416,117 @@ export function AuthModal() {
         </form>
       )}
 
+      {step === 'LINK_EMAIL' && (
+        <form onSubmit={handleSendLinkEmailOtp} className="space-y-4">
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-[#0b1f16]">
+              Email address <span className="text-[#b91c1c]">*</span>
+            </label>
+            <div className="relative">
+              <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="email"
+                required
+                value={linkEmail}
+                onChange={(e) => setLinkEmail(e.target.value)}
+                placeholder="you@gmail.com"
+                className="h-11 w-full rounded-2xl border border-emerald-950/10 bg-[#f2f7f4] pl-9 pr-3 text-sm text-[#0b1f16] focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/15"
+              />
+            </div>
+          </div>
+
+          <Button type="submit" loading={submitting} className="w-full" size="lg">
+            Send Required Email OTP
+          </Button>
+
+          <button
+            type="button"
+            onClick={handleSwitchAccount}
+            className="w-full text-center text-xs font-medium text-slate-500 hover:text-[#0b1f16]"
+          >
+            Use a different account
+          </button>
+        </form>
+      )}
+
+      {step === 'LINK_EMAIL_OTP' && (
+        <form onSubmit={handleVerifyLinkEmailOtp} className="space-y-4">
+          {devOtp && (
+            <div className="flex items-center justify-between rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-900">
+              <span>
+                Dev OTP: <strong className="font-bold tracking-wider">{devOtp}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => setOtp(devOtp)}
+                className="font-semibold text-emerald-700 underline"
+              >
+                Auto-fill
+              </button>
+            </div>
+          )}
+
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-[#0b1f16]">
+              Email verification code
+            </label>
+            <div className="relative">
+              <ShieldCheck className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                required
+                value={otp}
+                onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="6-digit code"
+                className="h-11 w-full rounded-2xl border border-emerald-950/10 bg-[#f2f7f4] pl-9 pr-3 text-base font-semibold tracking-[0.25em] text-[#0b1f16] focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/15"
+              />
+            </div>
+          </div>
+
+          <Button type="submit" loading={submitting} className="w-full" size="lg">
+            Verify Email & Continue
+          </Button>
+
+          <div className="flex items-center justify-between text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setErrorMsg('');
+                setStep('LINK_EMAIL');
+              }}
+              className="font-medium text-slate-500 hover:text-[#0b1f16]"
+            >
+              Change email
+            </button>
+            <button
+              type="button"
+              disabled={cooldown > 0 || submitting}
+              onClick={handleSendLinkEmailOtp}
+              className="font-semibold text-emerald-700 hover:text-emerald-800 disabled:text-slate-400"
+            >
+              {cooldown > 0 ? `Resend in ${cooldown}s` : 'Resend OTP'}
+            </button>
+          </div>
+        </form>
+      )}
+
       {step === 'PROFILE' && (
         <form onSubmit={handleSaveProfile} className="space-y-3.5">
+          {user?.email && (
+            <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs text-emerald-900">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <Mail className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                <span className="truncate font-semibold">{user.email}</span>
+              </span>
+              <span className="shrink-0 font-bold text-emerald-700">Verified</span>
+            </div>
+          )}
+
           <div>
             <label className="mb-1 block text-xs font-semibold text-[#0b1f16]">
-              Your name
+              Your name <span className="text-[#b91c1c]">*</span>
             </label>
             <div className="relative">
               <UserCheck className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -245,6 +540,26 @@ export function AuthModal() {
                 className="h-11 w-full rounded-2xl border border-emerald-950/10 bg-[#f2f7f4] pl-9 pr-3 text-sm text-[#0b1f16] focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/15"
               />
             </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-[#0b1f16]">
+              Mobile number <span className="text-[#b91c1c]">*</span>
+            </label>
+            <div className="relative">
+              <Phone className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="tel"
+                required
+                value={profilePhone}
+                onChange={(e) => setProfilePhone(e.target.value)}
+                placeholder="+919876543210"
+                className="h-11 w-full rounded-2xl border border-emerald-950/10 bg-[#f2f7f4] pl-9 pr-3 text-sm text-[#0b1f16] focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/15"
+              />
+            </div>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Required for ride coordination (no SMS OTP needed).
+            </p>
           </div>
 
           <div>
@@ -285,6 +600,14 @@ export function AuthModal() {
           <Button type="submit" loading={submitting} className="w-full" size="lg">
             Finish Setup
           </Button>
+
+          <button
+            type="button"
+            onClick={handleSwitchAccount}
+            className="w-full text-center text-xs font-medium text-slate-500 hover:text-[#0b1f16]"
+          >
+            Use a different account
+          </button>
         </form>
       )}
     </Modal>

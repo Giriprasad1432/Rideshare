@@ -1,10 +1,10 @@
 const express = require('express');
 const connectionController = require('../controllers/connectionController');
-const { requireVerifiedUser } = require('../middleware/authMiddleware');
+const { requireCompletedRider } = require('../middleware/authMiddleware');
 
 const router = express.Router();
 
-router.use(requireVerifiedUser);
+router.use(requireCompletedRider);
 
 router.post('/', connectionController.createConnection);
 router.get('/', connectionController.listMyConnections);

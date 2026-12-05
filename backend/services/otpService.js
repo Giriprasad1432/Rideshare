@@ -2,12 +2,21 @@ const crypto = require('crypto');
 const authConfig = require('../config/auth');
 const OtpChallenge = require('../models/OtpChallenge');
 const AppError = require('../utils/AppError');
-const { sendSmsOtp } = require('./otpProvider');
+const { sendEmailOtp, sendSmsOtp } = require('./otpProvider');
 
-function hashOtp(phone, otp) {
+function resolveChannelAndTarget(input) {
+  if (typeof input === 'string') {
+    return { channel: 'phone', target: input };
+  }
+  const channel = input?.channel === 'phone' ? 'phone' : 'email';
+  const target = input?.target;
+  return { channel, target };
+}
+
+function hashOtp(channel, target, otp) {
   return crypto
     .createHmac('sha256', authConfig.otpSecret)
-    .update(`${phone}:${otp}`)
+    .update(`${channel}:${target}:${otp}`)
     .digest('hex');
 }
 
@@ -15,9 +24,10 @@ function generateOtpCode() {
   return String(crypto.randomInt(100000, 1000000));
 }
 
-async function requestOtp(phone) {
+async function requestOtp(input) {
+  const { channel, target } = resolveChannelAndTarget(input);
   const now = new Date();
-  const existing = await OtpChallenge.findOne({ phone });
+  const existing = await OtpChallenge.findOne({ channel, target });
 
   if (existing && existing.expiresAt > now) {
     const elapsedMs = now.getTime() - existing.lastSentAt.getTime();
@@ -34,44 +44,83 @@ async function requestOtp(phone) {
   }
 
   const otp = generateOtpCode();
-  const otpHash = hashOtp(phone, otp);
+  const otpHash = hashOtp(channel, target, otp);
   const expiresAt = new Date(now.getTime() + authConfig.otpTtlMinutes * 60 * 1000);
 
+  const updateSet = {
+    channel,
+    target,
+    otpHash,
+    attempts: 0,
+    lastSentAt: now,
+    expiresAt,
+  };
+  if (channel === 'phone') {
+    updateSet.phone = target;
+  }
+
   await OtpChallenge.findOneAndUpdate(
-    { phone },
+    { channel, target },
     {
-      $set: {
-        phone,
-        otpHash,
-        attempts: 0,
-        lastSentAt: now,
-        expiresAt,
-      },
+      $set: updateSet,
+      ...(channel === 'email' ? { $unset: { phone: 1 } } : {}),
     },
     { upsert: true, new: true, setDefaultsOnInsert: true }
   );
 
-  const delivery = await sendSmsOtp({
-    phone,
-    otp,
-    ttlMinutes: authConfig.otpTtlMinutes,
-  });
+  let delivery;
+  try {
+    delivery =
+      channel === 'email'
+        ? await sendEmailOtp({
+            email: target,
+            otp,
+            ttlMinutes: authConfig.otpTtlMinutes,
+          })
+        : await sendSmsOtp({
+            phone: target,
+            otp,
+            ttlMinutes: authConfig.otpTtlMinutes,
+          });
+  } catch (err) {
+    await OtpChallenge.deleteOne({ channel, target }).catch(() => {});
+    throw err;
+  }
 
   return {
+    channel,
+    target,
     expiresAt,
     provider: delivery.provider,
-    ...(authConfig.otpEchoDev ? { devOtp: otp } : {}),
+    ...(authConfig.otpEchoDev && delivery.provider === 'dev-mock' ? { devOtp: otp } : {}),
   };
 }
 
-async function verifyOtp(phone, otp) {
+async function verifyOtp(inputOrTarget, maybeOtp) {
+  let channel;
+  let target;
+  let otp;
+
+  if (typeof inputOrTarget === 'object' && inputOrTarget !== null) {
+    ({ channel, target } = resolveChannelAndTarget(inputOrTarget));
+    otp = inputOrTarget.otp;
+  } else {
+    channel = 'phone';
+    target = inputOrTarget;
+    otp = maybeOtp;
+  }
+
   if (typeof otp !== 'string' || !/^\d{6}$/.test(otp.trim())) {
     throw new AppError(400, 'OTP must be a 6-digit code', 'INVALID_OTP_FORMAT');
   }
 
-  const challenge = await OtpChallenge.findOne({ phone });
+  const challenge = await OtpChallenge.findOne({ channel, target });
   if (!challenge) {
-    throw new AppError(400, 'No active OTP found for this phone number', 'OTP_NOT_FOUND');
+    throw new AppError(
+      400,
+      `No active OTP found for this ${channel === 'email' ? 'email address' : 'phone number'}`,
+      'OTP_NOT_FOUND'
+    );
   }
 
   const now = new Date();
@@ -90,7 +139,7 @@ async function verifyOtp(phone, otp) {
   }
 
   const expectedBuf = Buffer.from(challenge.otpHash, 'hex');
-  const providedBuf = Buffer.from(hashOtp(phone, otp.trim()), 'hex');
+  const providedBuf = Buffer.from(hashOtp(channel, target, otp.trim()), 'hex');
   const isMatch =
     expectedBuf.length === providedBuf.length && crypto.timingSafeEqual(expectedBuf, providedBuf);
 
@@ -114,4 +163,3 @@ module.exports = {
   requestOtp,
   verifyOtp,
 };
-

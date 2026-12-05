@@ -1,6 +1,7 @@
 const User = require('../models/User');
 const otpService = require('../services/otpService');
 const tokenService = require('../services/tokenService');
+const { normalizeEmail } = require('../utils/email');
 const { normalizePhone } = require('../utils/phone');
 const AppError = require('../utils/AppError');
 
@@ -8,15 +9,32 @@ function sanitizeUser(user) {
   return {
     id: String(user._id),
     name: user.name ?? null,
-    phone: user.phone,
+    phone: user.phone ?? null,
     phoneVerified: Boolean(user.phoneVerified),
     email: user.email ?? null,
+    emailVerified: Boolean(user.emailVerified),
     profileImage: user.profileImage ?? null,
     userType: user.userType,
     affiliation: user.affiliation ?? null,
     profileCompleted: Boolean(user.profileCompleted),
     createdAt: user.createdAt,
   };
+}
+
+function resolveOtpChannelAndTarget(body = {}) {
+  const requestedChannel = typeof body.channel === 'string' ? body.channel.trim().toLowerCase() : '';
+  const hasEmail = typeof body.email === 'string' && body.email.trim().length > 0;
+  const hasPhone = typeof body.phone === 'string' && body.phone.trim().length > 0;
+
+  if (requestedChannel === 'email' || (!requestedChannel && hasEmail && !hasPhone)) {
+    return { channel: 'email', target: normalizeEmail(body.email) };
+  }
+
+  if (requestedChannel === 'phone' || hasPhone) {
+    return { channel: 'phone', target: normalizePhone(body.phone) };
+  }
+
+  throw new AppError(400, 'Email address or phone number is required', 'MISSING_OTP_TARGET');
 }
 
 function issueGuestSession(req, res) {
@@ -31,13 +49,15 @@ function issueGuestSession(req, res) {
 }
 
 async function sendOtp(req, res) {
-  const phone = normalizePhone(req.body?.phone);
-  const result = await otpService.requestOtp(phone);
+  const { channel, target } = resolveOtpChannelAndTarget(req.body);
+  const result = await otpService.requestOtp({ channel, target });
 
   res.status(200).json({
     success: true,
     data: {
-      phone,
+      channel,
+      target,
+      ...(channel === 'email' ? { email: target } : { phone: target }),
       expiresAt: result.expiresAt,
       provider: result.provider,
       ...(result.devOtp ? { devOtp: result.devOtp } : {}),
@@ -46,26 +66,31 @@ async function sendOtp(req, res) {
 }
 
 async function verifyOtp(req, res) {
-  const phone = normalizePhone(req.body?.phone);
+  const { channel, target } = resolveOtpChannelAndTarget(req.body);
   const otp = req.body?.otp;
 
-  await otpService.verifyOtp(phone, otp);
+  await otpService.verifyOtp({ channel, target, otp });
 
-  let user = await User.findOne({ phone });
+  const query = channel === 'email' ? { email: target } : { phone: target };
+  let user = await User.findOne(query);
   let isNewUser = false;
 
   if (!user) {
     isNewUser = true;
     user = await User.create({
-      phone,
-      phoneVerified: true,
+      ...(channel === 'email'
+        ? { email: target, emailVerified: true }
+        : { phone: target, phoneVerified: true }),
       profileCompleted: false,
     });
   } else {
     if (!user.isActive) {
       throw new AppError(403, 'User account is disabled', 'ACCOUNT_DISABLED');
     }
-    if (!user.phoneVerified) {
+    if (channel === 'email' && !user.emailVerified) {
+      user.emailVerified = true;
+      await user.save();
+    } else if (channel === 'phone' && !user.phoneVerified) {
       user.phoneVerified = true;
       await user.save();
     }
@@ -79,6 +104,59 @@ async function verifyOtp(req, res) {
       isNewUser,
       user: sanitizeUser(user),
       ...tokens,
+    },
+  });
+}
+
+async function sendLinkEmailOtp(req, res) {
+  const email = normalizeEmail(req.body?.email);
+  const existingOwner = await User.findOne({ email, _id: { $ne: req.user._id } });
+  if (existingOwner) {
+    throw new AppError(
+      409,
+      'This email address is already linked to another account',
+      'EMAIL_IN_USE'
+    );
+  }
+
+  const result = await otpService.requestOtp({ channel: 'email', target: email });
+
+  res.status(200).json({
+    success: true,
+    data: {
+      channel: 'email',
+      target: email,
+      email,
+      expiresAt: result.expiresAt,
+      provider: result.provider,
+      ...(result.devOtp ? { devOtp: result.devOtp } : {}),
+    },
+  });
+}
+
+async function verifyLinkEmailOtp(req, res) {
+  const email = normalizeEmail(req.body?.email);
+  const otp = req.body?.otp;
+
+  await otpService.verifyOtp({ channel: 'email', target: email, otp });
+
+  const existingOwner = await User.findOne({ email, _id: { $ne: req.user._id } });
+  if (existingOwner) {
+    throw new AppError(
+      409,
+      'This email address is already linked to another account',
+      'EMAIL_IN_USE'
+    );
+  }
+
+  req.user.email = email;
+  req.user.emailVerified = true;
+  await req.user.save();
+
+  res.status(200).json({
+    success: true,
+    data: {
+      user: sanitizeUser(req.user),
     },
   });
 }
@@ -119,7 +197,7 @@ function getMe(req, res) {
 }
 
 async function updateProfile(req, res) {
-  const { name, userType, affiliation, email, profileImage } = req.body || {};
+  const { name, userType, affiliation, email, phone, profileImage } = req.body || {};
   const user = req.user;
 
   if (name !== undefined) {
@@ -134,29 +212,70 @@ async function updateProfile(req, res) {
   }
 
   if (affiliation !== undefined) {
-    user.affiliation = typeof affiliation === 'string' && affiliation.trim()
-      ? affiliation.trim()
-      : null;
+    user.affiliation =
+      typeof affiliation === 'string' && affiliation.trim() ? affiliation.trim() : null;
   }
 
   if (profileImage !== undefined) {
-    user.profileImage = typeof profileImage === 'string' && profileImage.trim()
-      ? profileImage.trim()
-      : null;
+    user.profileImage =
+      typeof profileImage === 'string' && profileImage.trim() ? profileImage.trim() : null;
+  }
+
+  if (phone !== undefined) {
+    if (phone === null || (typeof phone === 'string' && !phone.trim())) {
+      throw new AppError(400, 'Mobile number is required', 'PHONE_REQUIRED');
+    }
+    const normalizedPhone = normalizePhone(phone);
+    const phoneOwner = await User.findOne({ phone: normalizedPhone, _id: { $ne: user._id } });
+    if (phoneOwner) {
+      throw new AppError(
+        409,
+        'This mobile number is already registered with another account',
+        'PHONE_IN_USE'
+      );
+    }
+    if (normalizedPhone !== user.phone) {
+      user.phone = normalizedPhone;
+      user.phoneVerified = false;
+    }
   }
 
   if (email !== undefined) {
     if (email === null || (typeof email === 'string' && !email.trim())) {
+      if (user.emailVerified) {
+        throw new AppError(400, 'Verified email cannot be removed', 'EMAIL_REQUIRED');
+      }
       user.email = undefined;
-    } else if (typeof email === 'string') {
-      user.email = email.trim().toLowerCase();
     } else {
-      throw new AppError(400, 'Invalid email value', 'INVALID_EMAIL');
+      const normalizedEmail = normalizeEmail(email);
+      if (normalizedEmail !== user.email) {
+        throw new AppError(
+          400,
+          'Please verify a new email address with Email OTP before changing it',
+          'EMAIL_OTP_REQUIRED'
+        );
+      }
     }
   }
 
   if (!user.name) {
     throw new AppError(400, 'Name is required to complete profile setup', 'NAME_REQUIRED');
+  }
+
+  if (!user.email || !user.emailVerified) {
+    throw new AppError(
+      400,
+      'Verified email via Email OTP is required to complete profile setup',
+      'EMAIL_VERIFICATION_REQUIRED'
+    );
+  }
+
+  if (!user.phone) {
+    throw new AppError(
+      400,
+      'Mobile number is required to complete profile setup',
+      'PHONE_REQUIRED'
+    );
   }
 
   user.profileCompleted = true;
@@ -174,9 +293,10 @@ module.exports = {
   issueGuestSession,
   sendOtp,
   verifyOtp,
+  sendLinkEmailOtp,
+  verifyLinkEmailOtp,
   refresh,
   logout,
   getMe,
   updateProfile,
 };
-

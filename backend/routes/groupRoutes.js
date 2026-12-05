@@ -1,7 +1,7 @@
 const express = require('express');
 const groupController = require('../controllers/groupController');
 const messageController = require('../controllers/messageController');
-const { allowGuestOrUser, requireVerifiedUser } = require('../middleware/authMiddleware');
+const { allowGuestOrUser, requireCompletedRider } = require('../middleware/authMiddleware');
 const { guestBrowseLimiter } = require('../middleware/rateLimiters');
 
 const router = express.Router();
@@ -15,7 +15,7 @@ router.get(
 );
 
 // Verified-user group lifecycle endpoints
-router.use(requireVerifiedUser);
+router.use(requireCompletedRider);
 
 router.post('/', groupController.createGroup);
 router.get('/my', groupController.getMyActiveGroup);

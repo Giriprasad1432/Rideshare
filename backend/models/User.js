@@ -20,7 +20,6 @@ const userSchema = new Schema(
     },
     phone: {
       type: String,
-      required: [true, 'Phone number is required'],
       trim: true,
       match: [/^\+?[1-9]\d{6,14}$/, 'Please provide a valid phone number'],
     },
@@ -35,7 +34,12 @@ const userSchema = new Schema(
       trim: true,
       match: [/^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'Please provide a valid email address'],
     },
-    // Optional when authenticating strictly via phone OTP
+    emailVerified: {
+      type: Boolean,
+      default: false,
+      required: true,
+    },
+    // Optional when authenticating via email/phone OTP
     passwordHash: {
       type: String,
       default: null,
@@ -83,7 +87,14 @@ userSchema.statics.USER_TYPES = Object.freeze({
   OTHER: 'other',
 });
 
-userSchema.index({ phone: 1 }, { unique: true });
+userSchema.index(
+  { phone: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { phone: { $type: 'string' } },
+    name: 'unique_optional_phone',
+  }
+);
 userSchema.index(
   { email: 1 },
   {

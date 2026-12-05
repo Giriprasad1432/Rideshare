@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { LogOut, Phone, ShieldCheck, UserCircle2 } from 'lucide-react';
+import { LogOut, Mail, Phone, ShieldCheck, UserCircle2 } from 'lucide-react';
 import { authApi, requestApi } from '../../api/endpoints';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -18,20 +18,21 @@ export function ProfileView({ activeRequest, onRequestChanged, onNavigate }) {
   const { showToast } = useToast();
 
   const [name, setName] = useState(user?.name || '');
+  const [phone, setPhone] = useState(user?.phone || '');
   const [userType, setUserType] = useState(user?.userType || 'other');
   const [affiliation, setAffiliation] = useState(user?.affiliation || '');
-  const [email, setEmail] = useState(user?.email || '');
   const [saving, setSaving] = useState(false);
   const [cancellingReq, setCancellingReq] = useState(false);
 
   useEffect(() => {
     setName(user?.name || '');
+    setPhone(user?.phone || '');
     setUserType(user?.userType || 'other');
     setAffiliation(user?.affiliation || '');
-    setEmail(user?.email || '');
   }, [user]);
 
   if (!isVerified) {
+    const partialAccount = Boolean(user);
     return (
       <div className="mx-auto max-w-lg space-y-4">
         <Card className="p-6 text-center">
@@ -39,24 +40,35 @@ export function ProfileView({ activeRequest, onRequestChanged, onNavigate }) {
             <UserCircle2 className="h-8 w-8" />
           </div>
           <Badge tone="green" className="mb-2">
-            Guest Session
+            {partialAccount ? 'Setup Incomplete' : 'Guest Session'}
           </Badge>
-          <h1 className="text-lg font-bold text-[#0b1f16]">Browsing as a guest</h1>
+          <h1 className="text-lg font-bold text-[#0b1f16]">
+            {partialAccount ? 'Finish verifying your account' : 'Browsing as a guest'}
+          </h1>
           <p className="mt-1 text-xs text-slate-500">
-            Verify your phone number via OTP to create travel requests, join groups, and access
-            group chat.
+            Verify your email via OTP and enter your mobile number to create travel requests, join
+            groups, and access group chat.
           </p>
           <Button
             className="mt-5 w-full"
             size="lg"
             onClick={() =>
               openAuthModal({
-                reason: 'Sign in with phone OTP to unlock your profile and rides.',
+                reason: 'Email OTP verification and a mobile number are required to ride.',
               })
             }
           >
-            Verify Phone Number
+            {partialAccount ? 'Complete Setup' : 'Sign In with Email OTP'}
           </Button>
+          {partialAccount && (
+            <button
+              type="button"
+              onClick={logout}
+              className="mt-3 text-xs font-medium text-slate-500 hover:text-[#0b1f16]"
+            >
+              Sign out and switch account
+            </button>
+          )}
         </Card>
       </div>
     );
@@ -68,9 +80,9 @@ export function ProfileView({ activeRequest, onRequestChanged, onNavigate }) {
     try {
       const data = await authApi.updateProfile({
         name: name.trim(),
+        phone: phone.trim(),
         userType,
         affiliation: affiliation.trim() || null,
-        email: email.trim() || null,
       });
       setUser(data.user);
       showToast({ type: 'success', title: 'Profile updated' });
@@ -105,21 +117,25 @@ export function ProfileView({ activeRequest, onRequestChanged, onNavigate }) {
     <div className="mx-auto max-w-lg space-y-4">
       <Card>
         <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-gradient-to-br from-emerald-600 to-teal-700 text-lg font-bold text-white">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-emerald-600 to-teal-700 text-lg font-bold text-white">
               {(user?.name || 'R')[0].toUpperCase()}
             </div>
-            <div>
-              <h1 className="text-base font-bold text-[#0b1f16]">
+            <div className="min-w-0">
+              <h1 className="truncate text-base font-bold text-[#0b1f16]">
                 {user?.name || 'Complete your profile'}
               </h1>
+              <p className="flex items-center gap-1 truncate text-xs text-slate-500">
+                <Mail className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{user?.email}</span>
+              </p>
               <p className="flex items-center gap-1 text-xs text-slate-500">
-                <Phone className="h-3.5 w-3.5" />
-                {user?.phone}
+                <Phone className="h-3.5 w-3.5 shrink-0" />
+                <span>{user?.phone}</span>
               </p>
             </div>
           </div>
-          <Badge tone="green">
+          <Badge tone="green" className="shrink-0">
             <ShieldCheck className="h-3.5 w-3.5" />
             Verified
           </Badge>
@@ -156,6 +172,19 @@ export function ProfileView({ activeRequest, onRequestChanged, onNavigate }) {
         <h2 className="mb-3 text-sm font-bold text-[#0b1f16]">Account details</h2>
         <form onSubmit={handleSave} className="space-y-3.5">
           <div>
+            <div className="mb-1 flex items-center justify-between">
+              <label className="text-xs font-semibold text-[#0b1f16]">Email</label>
+              <span className="text-[11px] font-semibold text-emerald-700">Email OTP verified</span>
+            </div>
+            <input
+              type="email"
+              readOnly
+              value={user?.email || ''}
+              className="h-11 w-full rounded-2xl border border-emerald-950/10 bg-slate-100 px-3.5 text-sm text-slate-600 focus:outline-none"
+            />
+          </div>
+
+          <div>
             <label className="mb-1 block text-xs font-semibold text-[#0b1f16]">Name</label>
             <input
               type="text"
@@ -163,6 +192,20 @@ export function ProfileView({ activeRequest, onRequestChanged, onNavigate }) {
               minLength={2}
               value={name}
               onChange={(e) => setName(e.target.value)}
+              className="h-11 w-full rounded-2xl border border-emerald-950/10 bg-[#f2f7f4] px-3.5 text-sm text-[#0b1f16] focus:border-emerald-600 focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-[#0b1f16]">
+              Mobile number
+            </label>
+            <input
+              type="tel"
+              required
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="+919876543210"
               className="h-11 w-full rounded-2xl border border-emerald-950/10 bg-[#f2f7f4] px-3.5 text-sm text-[#0b1f16] focus:border-emerald-600 focus:bg-white focus:outline-none"
             />
           </div>
@@ -191,19 +234,6 @@ export function ProfileView({ activeRequest, onRequestChanged, onNavigate }) {
               value={affiliation}
               onChange={(e) => setAffiliation(e.target.value)}
               placeholder="College, company, or community"
-              className="h-11 w-full rounded-2xl border border-emerald-950/10 bg-[#f2f7f4] px-3.5 text-sm text-[#0b1f16] focus:border-emerald-600 focus:bg-white focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-[#0b1f16]">
-              Email <span className="font-normal text-slate-400">(optional)</span>
-            </label>
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
               className="h-11 w-full rounded-2xl border border-emerald-950/10 bg-[#f2f7f4] px-3.5 text-sm text-[#0b1f16] focus:border-emerald-600 focus:bg-white focus:outline-none"
             />
           </div>

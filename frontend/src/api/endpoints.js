@@ -13,9 +13,25 @@ function buildQuery(params = {}) {
 
 export const authApi = {
   createGuestSession: () => apiRequest('/auth/guest', { method: 'POST', skipAuth: true }),
-  sendOtp: (phone) => apiRequest('/auth/send-otp', { method: 'POST', body: { phone }, skipAuth: true }),
-  verifyOtp: (phone, otp) =>
-    apiRequest('/auth/verify-otp', { method: 'POST', body: { phone, otp }, skipAuth: true }),
+  sendOtp: (payload) =>
+    apiRequest('/auth/send-otp', {
+      method: 'POST',
+      body: typeof payload === 'string' ? { phone: payload, channel: 'phone' } : payload,
+      skipAuth: true,
+    }),
+  verifyOtp: (payload, legacyOtp) =>
+    apiRequest('/auth/verify-otp', {
+      method: 'POST',
+      body:
+        typeof payload === 'string'
+          ? { phone: payload, otp: legacyOtp, channel: 'phone' }
+          : payload,
+      skipAuth: true,
+    }),
+  sendLinkEmailOtp: (email) =>
+    apiRequest('/auth/email/send-otp', { method: 'POST', body: { email } }),
+  verifyLinkEmailOtp: (email, otp) =>
+    apiRequest('/auth/email/verify-otp', { method: 'POST', body: { email, otp } }),
   logout: (refreshToken) => apiRequest('/auth/logout', { method: 'POST', body: { refreshToken } }),
   getMe: () => apiRequest('/auth/me'),
   updateProfile: (payload) => apiRequest('/auth/profile', { method: 'PATCH', body: payload }),

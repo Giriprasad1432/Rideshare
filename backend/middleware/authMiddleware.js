@@ -27,11 +27,11 @@ async function authenticateAccessToken(token) {
     throw new AppError(401, 'User account is unavailable', 'UNAUTHORIZED');
   }
 
-  if (!user.phoneVerified) {
+  if (!user.emailVerified && !user.phoneVerified) {
     throw new AppError(
       403,
-      'Phone OTP verification is required for this action',
-      'PHONE_VERIFICATION_REQUIRED'
+      'OTP verification is required for this action',
+      'VERIFICATION_REQUIRED'
     );
   }
 
@@ -39,7 +39,7 @@ async function authenticateAccessToken(token) {
 }
 
 /**
- * Requires a verified user access JWT (rejects guests and unverified accounts).
+ * Requires an OTP-authenticated user access JWT (used for auth/onboarding routes).
  */
 async function requireVerifiedUser(req, res, next) {
   try {
@@ -49,6 +49,47 @@ async function requireVerifiedUser(req, res, next) {
     }
 
     const user = await authenticateAccessToken(token);
+    req.user = user;
+    req.auth = { role: 'USER', userId: String(user._id) };
+    next();
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * Requires verified Email OTP plus a saved phone number & completed profile for ride actions.
+ */
+async function requireCompletedRider(req, res, next) {
+  try {
+    const token = extractBearerToken(req);
+    if (!token) {
+      throw new AppError(401, 'Authorization Bearer token is required', 'UNAUTHORIZED');
+    }
+
+    const user = await authenticateAccessToken(token);
+    if (!user.emailVerified) {
+      throw new AppError(
+        403,
+        'Email OTP verification is required before using rides',
+        'EMAIL_VERIFICATION_REQUIRED'
+      );
+    }
+    if (!user.phone) {
+      throw new AppError(
+        403,
+        'A mobile number is required in your profile before using rides',
+        'PHONE_REQUIRED'
+      );
+    }
+    if (!user.profileCompleted) {
+      throw new AppError(
+        403,
+        'Please complete your profile setup first',
+        'PROFILE_INCOMPLETE'
+      );
+    }
+
     req.user = user;
     req.auth = { role: 'USER', userId: String(user._id) };
     next();
@@ -71,15 +112,17 @@ async function allowGuestOrUser(req, res, next) {
       );
     }
 
-    // Try user access token first; fall back to guest session token.
     try {
       const user = await authenticateAccessToken(token);
       req.user = user;
       req.auth = { role: 'USER', userId: String(user._id) };
       return next();
     } catch (accessError) {
-      // If it was a valid access token for a banned/unverified account, don't downgrade to guest
-      if (accessError.code === 'PHONE_VERIFICATION_REQUIRED') {
+      if (
+        accessError.code === 'VERIFICATION_REQUIRED' ||
+        accessError.code === 'PHONE_VERIFICATION_REQUIRED' ||
+        accessError.code === 'EMAIL_VERIFICATION_REQUIRED'
+      ) {
         throw accessError;
       }
     }
@@ -98,7 +141,8 @@ async function allowGuestOrUser(req, res, next) {
 
 module.exports = {
   extractBearerToken,
+  authenticateAccessToken,
   requireVerifiedUser,
+  requireCompletedRider,
   allowGuestOrUser,
 };
-

@@ -41,8 +41,8 @@ function initSocketServer(httpServer) {
       const payload = tokenService.verifyAccessToken(token);
       const user = await User.findById(payload.sub);
 
-      if (!user || !user.isActive || !user.phoneVerified) {
-        return next(new Error('Verified user account required'));
+      if (!user || !user.isActive || !user.emailVerified || !user.phone) {
+        return next(new Error('Verified email and mobile number required'));
       }
 
       socket.user = user;

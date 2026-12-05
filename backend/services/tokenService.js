@@ -41,6 +41,7 @@ function signAccessToken(user) {
     {
       sub: String(user._id),
       role: 'USER',
+      emailVerified: Boolean(user.emailVerified),
       phoneVerified: Boolean(user.phoneVerified),
       type: 'access',
     },

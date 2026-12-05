@@ -323,7 +323,7 @@ export function HomeView({
       onApproved: async (proximityMeta) => {
         if (!isVerified) {
           openAuthModal({
-            reason: 'Verify your phone number to publish your travel request and match with groups.',
+            reason: 'Verify your email via OTP to publish your travel request and match with groups.',
             onVerified: () => {
               submitTravelRequest(resolvedPassengers, expectedDeparture, proximityMeta);
             },
@@ -418,7 +418,7 @@ export function HomeView({
     if (activeRequest?.status === 'SEARCHING') {
       if (!isVerified) {
         openAuthModal({
-          reason: 'Verify your phone number to request joining this group.',
+          reason: 'Verify your email via OTP to request joining this group.',
           onVerified: () => sendJoinRequest(group),
         });
         return;
@@ -446,7 +446,7 @@ export function HomeView({
       onApproved: async (proximityMeta) => {
         if (!isVerified) {
           openAuthModal({
-            reason: 'Verify your phone number to request joining this group.',
+            reason: 'Verify your email via OTP to request joining this group.',
             onVerified: () => sendJoinRequest(group, proximityMeta),
           });
           return;

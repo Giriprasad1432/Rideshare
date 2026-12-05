@@ -4,9 +4,19 @@ const { Schema } = mongoose;
 
 const otpChallengeSchema = new Schema(
   {
+    channel: {
+      type: String,
+      enum: ['email', 'phone'],
+      default: 'email',
+      required: true,
+    },
+    target: {
+      type: String,
+      required: [true, 'OTP target is required'],
+      trim: true,
+    },
     phone: {
       type: String,
-      required: [true, 'Phone number is required'],
       trim: true,
     },
     otpHash: {
@@ -35,8 +45,7 @@ const otpChallengeSchema = new Schema(
   }
 );
 
-otpChallengeSchema.index({ phone: 1 }, { unique: true });
+otpChallengeSchema.index({ channel: 1, target: 1 }, { unique: true });
 otpChallengeSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 module.exports = mongoose.model('OtpChallenge', otpChallengeSchema);
-
