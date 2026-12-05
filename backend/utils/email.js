@@ -20,6 +20,22 @@ function normalizeEmail(rawEmail) {
   return cleaned;
 }
 
+/**
+ * Masks an email address for safe UI hints (e.g. "gi***@gmail.com").
+ * @param {string} rawEmail
+ * @returns {string}
+ */
+function maskEmail(rawEmail) {
+  if (typeof rawEmail !== 'string' || !rawEmail.includes('@')) {
+    return '';
+  }
+  const [local, domain] = rawEmail.trim().split('@');
+  if (!local || !domain) return '';
+  const visible = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+  return `${visible}***@${domain}`;
+}
+
 module.exports = {
   normalizeEmail,
+  maskEmail,
 };

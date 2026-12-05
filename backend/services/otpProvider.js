@@ -53,6 +53,13 @@ function getEmailTransporter() {
  * Replace this implementation with Twilio / MSG91 / Fast2SMS when ready for production.
  */
 async function sendSmsOtp({ phone, otp, ttlMinutes }) {
+  if (authConfig.isProd) {
+    throw new AppError(
+      400,
+      'Mobile SMS verification is unavailable right now. Please sign in with your email address.',
+      'SMS_OTP_UNAVAILABLE'
+    );
+  }
   console.info(`[DEV OTP] Phone: ${phone} | Code: ${otp} | Expires in ${ttlMinutes}m`);
   return {
     delivered: true,
