@@ -7,7 +7,7 @@
   }
 
   body {
-    background-color: #f6faf7;
+    background: radial-gradient(circle at top center, #ecfdf5 0%, #f6faf7 55%, #f3f7f5 100%);
     color: #0b1f16;
   }
 }

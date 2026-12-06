@@ -81,7 +81,7 @@ const travelGroupSchema = new Schema(
           const activeUsers = new Set();
           for (const member of members) {
             if (member.status === 'ACTIVE') {
-              const id = String(member.userId);
+              const id = String(member.userId?._id || member.userId);
               if (activeUsers.has(id)) {
                 return false;
               }
@@ -180,9 +180,11 @@ travelGroupSchema.methods.hasCapacityFor = function (passengerCount = 1) {
 };
 
 travelGroupSchema.methods.isActiveMember = function (userId) {
-  const targetId = String(userId);
+  const targetId = String(userId?._id || userId);
   return this.members.some(
-    (member) => member.status === 'ACTIVE' && String(member.userId) === targetId
+    (member) =>
+      member.status === 'ACTIVE' &&
+      String(member.userId?._id || member.userId) === targetId
   );
 };
 

@@ -2,7 +2,7 @@ import { X } from 'lucide-react';
 
 const BUTTON_VARIANTS = {
   primary:
-    'bg-emerald-600 text-white shadow-sm shadow-emerald-600/20 hover:bg-emerald-700 active:bg-emerald-800 disabled:bg-emerald-300',
+    'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-sm shadow-emerald-600/20 hover:from-emerald-700 hover:to-teal-700 active:from-emerald-800 active:to-teal-800 disabled:from-emerald-300 disabled:to-teal-300',
   secondary:
     'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 active:bg-emerald-200 disabled:bg-slate-100 disabled:text-slate-400',
   outline:
@@ -48,7 +48,7 @@ export function Button({
 export function Card({ children, className = '' }) {
   return (
     <div
-      className={`min-w-0 overflow-hidden rounded-3xl border border-emerald-950/10 bg-white p-4 shadow-xs ${className}`}
+      className={`min-w-0 overflow-hidden rounded-3xl border border-emerald-950/10 bg-white p-4 shadow-[0_2px_14px_-4px_rgba(11,31,22,0.07)] ${className}`}
     >
       {children}
     </div>
@@ -60,6 +60,7 @@ const BADGE_TONES = {
   orange: 'bg-emerald-50 text-emerald-800 border-emerald-200/80',
   blue: 'bg-emerald-50 text-emerald-800 border-emerald-200/80',
   emerald: 'bg-emerald-600 text-white border-emerald-600',
+  teal: 'bg-teal-50 text-teal-800 border-teal-200/80',
   amber: 'bg-amber-50 text-amber-800 border-amber-200/80',
   rose: 'bg-[#fde8e8] text-[#b91c1c] border-[#f8c6c6]',
   slate: 'bg-[#f2f7f4] text-slate-600 border-emerald-950/10',

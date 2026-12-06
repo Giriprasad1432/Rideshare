@@ -19,16 +19,17 @@ export function AppShell({
   const { isVerified, user, openAuthModal } = useAuth();
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-[#f6faf7] pb-24 sm:pb-8">
-      {/* Top Header */}
+    <div className="flex min-h-screen flex-col overflow-x-hidden pb-20 sm:pb-0">
+      {/* Top Navbar — Bright Frosted White + Emerald-Teal Accent Strip */}
       <header className="sticky top-0 z-30 border-b border-emerald-950/10 bg-white/90 backdrop-blur-md">
+        <div className="h-[3px] w-full bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500" />
         <div className="mx-auto flex h-14 max-w-4xl items-center justify-between px-4">
           <button
             type="button"
             onClick={() => onNavigate('home')}
-            className="flex items-center gap-2 text-left"
+            className="flex items-center gap-2.5 text-left"
           >
-            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white shadow-sm shadow-emerald-600/25">
+            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-sm shadow-emerald-600/25">
               <Compass className="h-4 w-4" />
             </span>
             <span className="text-base font-extrabold tracking-tight text-[#0b1f16]">
@@ -52,9 +53,9 @@ export function AppShell({
                   key={item.id}
                   type="button"
                   onClick={() => onNavigate(item.id)}
-                  className={`relative inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold transition-colors ${
+                  className={`relative inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold transition-all ${
                     isActive
-                      ? 'bg-emerald-50 text-emerald-700'
+                      ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200/80'
                       : 'text-slate-600 hover:bg-emerald-50/60 hover:text-[#0b1f16]'
                   }`}
                 >
@@ -65,7 +66,7 @@ export function AppShell({
                       {pendingRequestCount}
                     </span>
                   )}
-                  {showDot && <span className="h-2 w-2 rounded-full bg-emerald-600" />}
+                  {showDot && <span className="h-2 w-2 rounded-full bg-teal-500" />}
                 </button>
               );
             })}
@@ -79,7 +80,7 @@ export function AppShell({
                 onClick={() => onNavigate('profile')}
                 className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100"
               >
-                <ShieldCheck className="h-3.5 w-3.5" />
+                <ShieldCheck className="h-3.5 w-3.5 text-teal-600" />
                 {user?.name ? user.name.split(' ')[0] : 'Verified'}
               </button>
             ) : (
@@ -90,7 +91,7 @@ export function AppShell({
                     reason: 'Sign in with your email and mobile number to create requests or join groups.',
                   })
                 }
-                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/90 px-3 py-1.5 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100"
+                className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-600 to-teal-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs shadow-emerald-600/20 transition-all hover:from-emerald-700 hover:to-teal-700"
               >
                 <span>Sign In</span>
               </button>
@@ -100,7 +101,7 @@ export function AppShell({
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto w-full max-w-4xl min-w-0 px-4 pt-4 sm:pt-6">
+      <main className="mx-auto w-full max-w-4xl min-w-0 flex-1 px-4 pt-4 pb-6 sm:pt-6">
         {isVerified && pendingRequestCount > 0 && activeTab !== 'group' && (
           <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/90 px-3.5 py-2.5 text-xs shadow-xs">
             <div className="flex min-w-0 items-center gap-2 text-emerald-950">
@@ -125,6 +126,14 @@ export function AppShell({
 
         {children}
       </main>
+
+      {/* Minimal Light Footer */}
+      <footer className="hidden border-t border-emerald-950/10 bg-white/75 py-4 text-xs text-slate-500 backdrop-blur-xs sm:block">
+        <div className="mx-auto flex max-w-4xl items-center justify-between px-4">
+          <span className="font-bold text-[#0b1f16]">Rideshare</span>
+          <span>Live route matching · Group chat · Verified pickup coordination</span>
+        </div>
+      </footer>
 
       {/* Mobile Bottom Navigation */}
       <nav

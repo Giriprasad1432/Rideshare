@@ -262,6 +262,7 @@ async function cancelRequest(userId, requestId) {
         const remainingActive = group.members.filter((m) => m.status === 'ACTIVE');
         if (remainingActive.length === 0 && ['FORMING', 'READY'].includes(group.status)) {
           group.status = 'CANCELLED';
+          group.willingToConnect = false;
           groupCancelled = true;
         } else if (remainingActive.length > 0 && String(group.createdBy) === String(userId)) {
           group.createdBy = remainingActive[0].userId;

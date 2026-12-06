@@ -89,6 +89,13 @@ export function MyGroupView({
   const [gpsError, setGpsError] = useState('');
   const watchIdRef = useRef(null);
   const lastEmitAtRef = useRef(0);
+  const sharingLiveRef = useRef(false);
+  const activeJourneyIdRef = useRef(null);
+  const socketRef = useRef(socket);
+
+  sharingLiveRef.current = sharingLive;
+  activeJourneyIdRef.current = journey?._id || null;
+  socketRef.current = socket;
 
   // Development-only GPS simulator state
   const [devPanelOpen, setDevPanelOpen] = useState(false);
@@ -207,7 +214,7 @@ export function MyGroupView({
     }
   }, [journey, sharingLive, stopLiveSharing]);
 
-  // Cleanup browser watchPosition / simulator timers on unmount
+  // Cleanup browser watchPosition / simulator timers and stop sharing on unmount
   useEffect(() => {
     return () => {
       if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
@@ -217,6 +224,13 @@ export function MyGroupView({
       if (devTimerRef.current) {
         window.clearInterval(devTimerRef.current);
         devTimerRef.current = null;
+      }
+      if (sharingLiveRef.current && activeJourneyIdRef.current) {
+        const jId = activeJourneyIdRef.current;
+        if (socketRef.current?.connected) {
+          socketRef.current.emit('journey:stop_location', { journeyId: jId });
+        }
+        journeyApi.stopLocation(jId).catch(() => {});
       }
     };
   }, []);
