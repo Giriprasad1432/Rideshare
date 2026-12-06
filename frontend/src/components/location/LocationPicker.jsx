@@ -115,7 +115,7 @@ export function LocationPicker({
   const isPickup = variant === 'pickup';
 
   return (
-    <div ref={containerRef} className="relative">
+    <div ref={containerRef} className={`relative ${focused ? 'z-40' : ''}`}>
       <div
         className={`flex items-center gap-3 rounded-2xl border px-3.5 py-2.5 transition-all ${
           focused
@@ -200,8 +200,12 @@ export function LocationPicker({
 
       {/* Focused Hub Suggestions Dropdown */}
       {focused && (
-        <div className="absolute inset-x-0 top-full z-30 mt-1.5 overflow-hidden rounded-2xl border border-emerald-950/10 bg-white shadow-xl shadow-emerald-950/10">
-          <div className="max-h-52 overflow-y-auto py-1">
+        <div className="absolute inset-x-0 top-full z-40 mt-1.5 overflow-hidden rounded-2xl border border-emerald-950/10 bg-white shadow-xl shadow-emerald-950/10">
+          <div
+            className={`overflow-y-auto overscroll-contain touch-pan-y py-1 ${
+              isPickup ? 'max-h-44' : 'max-h-24'
+            }`}
+          >
             {filteredHubs.map((hub) => {
               const selected = address === hub.label;
               return (
