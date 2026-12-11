@@ -147,6 +147,32 @@ const travelGroupSchema = new Schema(
       type: Date,
       required: [true, 'matchingWindowEndsAt is required'],
     },
+    lastActivityAt: {
+      type: Date,
+      default: Date.now,
+      required: true,
+    },
+    keepAliveCount: {
+      type: Number,
+      default: 0,
+      min: [0, 'keepAliveCount cannot be negative'],
+    },
+    keepAliveUntil: {
+      type: Date,
+      default: null,
+    },
+    inactivityWarningSentAt: {
+      type: Date,
+      default: null,
+    },
+    autoCancelAt: {
+      type: Date,
+      default: null,
+    },
+    cleanupAt: {
+      type: Date,
+      default: null,
+    },
     journeyId: {
       type: Schema.Types.ObjectId,
       ref: 'Journey',
@@ -206,6 +232,7 @@ travelGroupSchema.statics.STATUSES = Object.freeze({
 
 travelGroupSchema.index({ 'members.userId': 1 });
 travelGroupSchema.index({ status: 1, isPubliclyDiscoverable: 1, expectedDeparture: 1 });
+travelGroupSchema.index({ status: 1, journeyId: 1, cleanupAt: 1 });
 travelGroupSchema.index({ 'pickupLocation.coordinates': '2dsphere' });
 travelGroupSchema.index({ 'destination.coordinates': '2dsphere' });
 

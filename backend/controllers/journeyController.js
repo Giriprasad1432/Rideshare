@@ -1,4 +1,5 @@
 const journeyService = require('../services/journeyService');
+const lifecycleService = require('../services/lifecycleService');
 
 async function startJourney(req, res) {
   const result = await journeyService.startJourney(req.user._id, req.body);
@@ -103,6 +104,15 @@ async function cancelJourney(req, res) {
   });
 }
 
+async function confirmActiveJourney(req, res) {
+  const result = await lifecycleService.confirmJourneyActive(req.user._id, req.params.id);
+
+  res.status(200).json({
+    success: true,
+    data: result,
+  });
+}
+
 module.exports = {
   startJourney,
   updateLocation,
@@ -113,6 +123,7 @@ module.exports = {
   createShareLink,
   revokeShareLinks,
   getSharedTrip,
+  confirmActiveJourney,
   completeJourney,
   cancelJourney,
 };

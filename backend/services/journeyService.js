@@ -10,6 +10,7 @@ const AppError = require('../utils/AppError');
 const { haversineDistanceMeters } = require('../utils/geo');
 const { runWithOptionalTransaction } = require('../utils/transaction');
 const { postSystemMessage, postSosMessage } = require('./messageService');
+const { LIFECYCLE_CONFIG } = require('./lifecycleService');
 const { emitToGroup, emitToUser } = require('../socket/emitter');
 
 function ensureValidId(id, label) {
@@ -56,7 +57,7 @@ async function startJourney(userId, payload = {}) {
 
     const existingActive = await Journey.findOne({
       groupId: group._id,
-      status: { $in: ['NOT_STARTED', 'IN_PROGRESS'] },
+      status: { $in: ['NOT_STARTED', 'IN_PROGRESS', 'NEEDS_CONFIRMATION'] },
     });
     if (existingActive) {
       throw new AppError(409, 'An active journey already exists for this group', 'JOURNEY_EXISTS');
@@ -194,6 +195,12 @@ async function startJourney(userId, payload = {}) {
           status: 'IN_PROGRESS',
           startedAt: now,
           endedAt: null,
+          lastMovementAt: organizerCheck.coordinates ? now : null,
+          lastTripActivityAt: now,
+          movementAnchorCoordinates: organizerCheck.coordinates || undefined,
+          staleWarningSentAt: null,
+          staleConfirmDeadlineAt: null,
+          sosTriggeredAt: null,
           memberLocations: [],
           startedWithLocationWarnings: locationWarnings.length > 0 || !organizerCheck.verified,
           locationWarnings,
@@ -205,6 +212,10 @@ async function startJourney(userId, payload = {}) {
     group.status = 'ACTIVE';
     group.willingToConnect = false;
     group.journeyId = journey._id;
+    group.lastActivityAt = now;
+    group.inactivityWarningSentAt = null;
+    group.autoCancelAt = null;
+    group.cleanupAt = null;
     await group.save(opts);
 
     await ConnectionRequest.updateMany(
@@ -283,9 +294,24 @@ async function updateMemberLocation(userId, journeyId, payload = {}) {
 
   const now = new Date();
   const cleanCoords = [coordinates[0], coordinates[1]];
+  const anchor = journey.movementAnchorCoordinates;
+  const movedMeaningfully =
+    !isValidLngLat(anchor) ||
+    haversineDistanceMeters(anchor, cleanCoords) >= LIFECYCLE_CONFIG.stationaryDistanceMeters;
+
+  const movementResetFields = movedMeaningfully
+    ? {
+        lastMovementAt: now,
+        movementAnchorCoordinates: cleanCoords,
+        staleWarningSentAt: null,
+        staleConfirmDeadlineAt: null,
+      }
+    : {};
+
   const setFields = {
     'memberLocations.$.coordinates': cleanCoords,
     'memberLocations.$.updatedAt': now,
+    ...movementResetFields,
   };
   if (pickupConfirmed !== undefined) {
     setFields['memberLocations.$.pickupConfirmed'] = Boolean(pickupConfirmed);
@@ -302,22 +328,27 @@ async function updateMemberLocation(userId, journeyId, payload = {}) {
   );
 
   if (!updated) {
+    const pushUpdate = {
+      $push: {
+        memberLocations: {
+          userId,
+          coordinates: cleanCoords,
+          updatedAt: now,
+          pickupConfirmed: Boolean(pickupConfirmed),
+        },
+      },
+    };
+    if (Object.keys(movementResetFields).length > 0) {
+      pushUpdate.$set = movementResetFields;
+    }
+
     updated = await Journey.findOneAndUpdate(
       {
         _id: journey._id,
         status: 'IN_PROGRESS',
         'memberLocations.userId': { $ne: userId },
       },
-      {
-        $push: {
-          memberLocations: {
-            userId,
-            coordinates: cleanCoords,
-            updatedAt: now,
-            pickupConfirmed: Boolean(pickupConfirmed),
-          },
-        },
-      },
+      pushUpdate,
       { new: true }
     );
   }
@@ -424,7 +455,7 @@ async function triggerSosAlert(userId, journeyId, payload = {}) {
     throw new AppError(404, 'Journey not found', 'JOURNEY_NOT_FOUND');
   }
 
-  if (journey.status !== 'IN_PROGRESS') {
+  if (!['IN_PROGRESS', 'NEEDS_CONFIRMATION'].includes(journey.status)) {
     throw new AppError(409, 'SOS alert can only be sent during an active journey', 'JOURNEY_NOT_IN_PROGRESS');
   }
 
@@ -432,6 +463,13 @@ async function triggerSosAlert(userId, journeyId, payload = {}) {
   if (!group || !group.isActiveMember(userId)) {
     throw new AppError(403, 'Only active group members can send SOS alerts', 'FORBIDDEN');
   }
+
+  const now = new Date();
+  journey.sosTriggeredAt = journey.sosTriggeredAt || now;
+  journey.lastTripActivityAt = now;
+  journey.staleWarningSentAt = null;
+  journey.staleConfirmDeadlineAt = null;
+  await journey.save();
 
   const userDoc = await User.findById(userId).select('name');
   const senderName = userDoc?.name || 'A rider';
@@ -571,19 +609,25 @@ async function getSharedTripByToken(token) {
     0
   );
 
+  const isFresh = journey.status === 'IN_PROGRESS';
   return {
     status: journey.status,
+    isLocationFresh: isFresh,
+    locationsStale: journey.status === 'NEEDS_CONFIRMATION',
+    sosTriggered: Boolean(journey.sosTriggeredAt),
     pickupLocation: group.pickupLocation,
     destination: group.destination,
     expectedDeparture: group.expectedDeparture,
     passengerCount,
     startedAt: journey.startedAt,
     endedAt: journey.endedAt,
-    activeLocationCount: journey.memberLocations.length,
-    anonymizedLocations: journey.memberLocations.map((loc) => ({
-      coordinates: loc.coordinates,
-      updatedAt: loc.updatedAt,
-    })),
+    activeLocationCount: isFresh ? journey.memberLocations.length : 0,
+    anonymizedLocations: isFresh
+      ? journey.memberLocations.map((loc) => ({
+          coordinates: loc.coordinates,
+          updatedAt: loc.updatedAt,
+        }))
+      : [],
   };
 }
 
@@ -602,13 +646,13 @@ async function finishJourney(userId, journeyId, targetStatus) {
       throw new AppError(403, 'Only active group members can update journey status', 'FORBIDDEN');
     }
 
-    if (targetStatus === 'COMPLETED' && journey.status !== 'IN_PROGRESS') {
-      throw new AppError(409, 'Only an IN_PROGRESS journey can be completed', 'INVALID_JOURNEY_STATE');
+    if (targetStatus === 'COMPLETED' && !['IN_PROGRESS', 'NEEDS_CONFIRMATION'].includes(journey.status)) {
+      throw new AppError(409, 'Only an active journey can be completed', 'INVALID_JOURNEY_STATE');
     }
 
     if (
       targetStatus === 'CANCELLED' &&
-      !['NOT_STARTED', 'IN_PROGRESS'].includes(journey.status)
+      !['NOT_STARTED', 'IN_PROGRESS', 'NEEDS_CONFIRMATION'].includes(journey.status)
     ) {
       throw new AppError(409, 'Journey is already closed', 'INVALID_JOURNEY_STATE');
     }
@@ -616,6 +660,8 @@ async function finishJourney(userId, journeyId, targetStatus) {
     const now = new Date();
     journey.status = targetStatus;
     journey.endedAt = now;
+    journey.staleWarningSentAt = null;
+    journey.staleConfirmDeadlineAt = null;
     // Automatically stop sharing live locations when the journey ends
     journey.memberLocations = [];
     for (const link of journey.shareLinks) {

@@ -215,10 +215,17 @@ function RideshareApp() {
 
       const actor = payload.actorName || 'A rider';
       if (payload.reason === 'MEMBER_LEFT') {
+        const droppedDuringActiveTrip = Boolean(payload.wasActiveTrip);
+        const becameOrganizer =
+          Boolean(payload.newOrganizerId) && String(payload.newOrganizerId) === String(user?.id);
         showToast({
           type: 'info',
-          title: 'Member left the group',
-          message: `${actor} left your ride group.`,
+          title: droppedDuringActiveTrip ? 'Rider dropped off' : 'Member left the group',
+          message: becameOrganizer
+            ? `${actor} left the ride. You are now the trip organizer.`
+            : droppedDuringActiveTrip
+            ? `${actor} dropped off and left the active trip.`
+            : `${actor} left your ride group.`,
           actionLabel: 'View',
           onAction: () => setActiveTab('group'),
           durationMs: 6500,
@@ -234,6 +241,35 @@ function RideshareApp() {
           type: 'info',
           title: 'Matching reopened',
           message: `${actor} reopened the group for new riders.`,
+        });
+      } else if (payload.reason === 'KEEP_ALIVE_WARNING') {
+        showToast({
+          type: 'info',
+          title: payload.isSoloExpiring ? 'Group expiring soon' : 'Group inactivity warning',
+          message: payload.isSoloExpiring
+            ? 'No match found yet. Your group will expire in 10 minutes.'
+            : 'No activity for 60 min. Confirm Keep Alive within 10 minutes to stay open.',
+          actionLabel: 'Open Group',
+          onAction: () => setActiveTab('group'),
+          durationMs: 9000,
+        });
+      } else if (payload.reason === 'GROUP_KEPT_ALIVE') {
+        showToast({
+          type: 'success',
+          title: 'Group kept alive',
+          message: `${actor} extended the group for +30 minutes.`,
+        });
+      } else if (
+        payload.reason === 'GROUP_EXPIRED' ||
+        payload.reason === 'GROUP_CANCELLED_INACTIVITY'
+      ) {
+        showToast({
+          type: 'info',
+          title: payload.reason === 'GROUP_EXPIRED' ? 'Group expired' : 'Group cancelled',
+          message:
+            payload.reason === 'GROUP_EXPIRED'
+              ? 'No compatible match was found within 30 minutes of departure.'
+              : 'Group was closed after 60 minutes of inactivity with no confirmation.',
         });
       }
     };
@@ -291,6 +327,46 @@ function RideshareApp() {
       syncUserTravelState();
     };
 
+    const handleJourneyStaleWarning = (payload = {}) => {
+      syncUserTravelState();
+      const eventKey = `jstale:${payload.journeyId || ''}:${Math.floor(Date.now() / 3000)}`;
+      if (!markSeen(eventKey)) return;
+      showToast({
+        type: 'info',
+        title: 'Still on this trip?',
+        message: 'GPS has been stationary for 60 min. Confirm within 10 minutes or complete the trip.',
+        actionLabel: 'Confirm',
+        onAction: () => setActiveTab('group'),
+        durationMs: 10000,
+      });
+    };
+
+    const handleJourneyNeedsConfirmation = (payload = {}) => {
+      syncUserTravelState();
+      const eventKey = `jneeds:${payload.journeyId || ''}`;
+      if (!markSeen(eventKey)) return;
+      showToast({
+        type: 'info',
+        title: 'Trip confirmation needed',
+        message: 'Live tracking was paused after 60+ min stationary. Tap Still riding or Complete trip.',
+        actionLabel: 'Open Group',
+        onAction: () => setActiveTab('group'),
+        durationMs: 10000,
+      });
+    };
+
+    const handleJourneyConfirmedActive = (payload = {}) => {
+      syncUserTravelState();
+      if (payload.actorId && String(payload.actorId) === String(user?.id)) return;
+      const eventKey = `jconf:${payload.journeyId || ''}:${Math.floor(Date.now() / 3000)}`;
+      if (!markSeen(eventKey)) return;
+      showToast({
+        type: 'success',
+        title: 'Trip confirmed active',
+        message: `${payload.actorName || 'A rider'} confirmed the journey is still in progress.`,
+      });
+    };
+
     socket.on('notification:connection_request', handleIncomingRequest);
     socket.on('notification:match_suggestion', handleMatchSuggestion);
     socket.on('notification:connection_updated', handleConnectionUpdated);
@@ -298,6 +374,9 @@ function RideshareApp() {
     socket.on('journey:started', handleJourneyStarted);
     socket.on('journey:completed', handleJourneyCompleted);
     socket.on('journey:cancelled', handleJourneyCancelled);
+    socket.on('journey:stale_warning', handleJourneyStaleWarning);
+    socket.on('journey:needs_confirmation', handleJourneyNeedsConfirmation);
+    socket.on('journey:confirmed_active', handleJourneyConfirmedActive);
     socket.on('journey:sos', handleJourneySos);
 
     return () => {
@@ -308,6 +387,9 @@ function RideshareApp() {
       socket.off('journey:started', handleJourneyStarted);
       socket.off('journey:completed', handleJourneyCompleted);
       socket.off('journey:cancelled', handleJourneyCancelled);
+      socket.off('journey:stale_warning', handleJourneyStaleWarning);
+      socket.off('journey:needs_confirmation', handleJourneyNeedsConfirmation);
+      socket.off('journey:confirmed_active', handleJourneyConfirmedActive);
       socket.off('journey:sos', handleJourneySos);
     };
   }, [socket, user?.id, showToast, syncUserTravelState]);

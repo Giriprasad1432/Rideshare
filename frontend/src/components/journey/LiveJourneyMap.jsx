@@ -46,15 +46,16 @@ function createPinMarkerHtml(letter, bgColor, ringColor = '#ffffff') {
   )}</div>`;
 }
 
-function createGroupRideMarkerHtml(clusterCount, usesOrganizer) {
-  const bg = usesOrganizer ? '#059669' : '#0f766e';
+function createGroupRideMarkerHtml(clusterCount, usesOrganizer, isStale = false) {
+  const bg = isStale ? '#d97706' : usesOrganizer ? '#059669' : '#0f766e';
+  const haloBg = isStale ? 'rgba(217,119,6,0.22)' : 'rgba(16,185,129,0.28)';
   const countBadge =
     clusterCount > 1
       ? `<span style="position:absolute;top:-5px;right:-6px;min-width:18px;height:18px;border-radius:9999px;background:#0b1f16;color:#ffffff;font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center;padding:0 4px;border:2px solid #ffffff;">${clusterCount}</span>`
       : '';
   return `
     <div style="position:relative;width:40px;height:40px;display:flex;align-items:center;justify-content:center;">
-      <div style="position:absolute;inset:-4px;border-radius:9999px;background:rgba(16,185,129,0.28);"></div>
+      <div style="position:absolute;inset:-4px;border-radius:9999px;background:${haloBg};"></div>
       <div style="position:relative;width:36px;height:36px;border-radius:9999px;background:${bg};border:3px solid #ffffff;box-shadow:0 4px 14px rgba(5,150,105,0.45);display:flex;align-items:center;justify-content:center;color:#ffffff;">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path d="M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71z"/>
@@ -346,16 +347,19 @@ export function LiveJourneyMap({
     ridersLayer.clearLayers();
 
     if (viewMode === 'group' && groupMarker) {
+      const isStale = journeyStatus === 'NEEDS_CONFIRMATION';
       const icon = L.divIcon({
         className: '',
-        html: createGroupRideMarkerHtml(groupMarker.clusterCount, groupMarker.usesOrganizer),
+        html: createGroupRideMarkerHtml(groupMarker.clusterCount, groupMarker.usesOrganizer, isStale),
         iconSize: [40, 40],
         iconAnchor: [20, 20],
       });
 
       const marker = L.marker([groupMarker.lat, groupMarker.lng], { icon, zIndexOffset: 300 });
       marker.bindTooltip(
-        `Group Ride · ${groupMarker.sourceLabel} · ${formatAgeLabel(groupMarker.updatedAt)}`,
+        isStale
+          ? `Last seen (unconfirmed) · ${formatAgeLabel(groupMarker.updatedAt)}`
+          : `Group Ride · ${groupMarker.sourceLabel} · ${formatAgeLabel(groupMarker.updatedAt)}`,
         { direction: 'top', offset: [0, -16] }
       );
       marker.addTo(ridersLayer);
@@ -412,7 +416,7 @@ export function LiveJourneyMap({
     if (followLive && groupMarker) {
       map.panTo([groupMarker.lat, groupMarker.lng], { animate: true });
     }
-  }, [mapReady, viewMode, groupMarker, distantRiders, normalizedRiders, followLive]);
+  }, [mapReady, viewMode, groupMarker, distantRiders, normalizedRiders, followLive, journeyStatus]);
 
   if (loadError) {
     return (
@@ -453,9 +457,17 @@ export function LiveJourneyMap({
           </span>
         )}
         {groupMarker && (
-          <span className="inline-flex items-center gap-1 truncate rounded-full bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm">
+          <span
+            className={`inline-flex items-center gap-1 truncate rounded-full px-2.5 py-1 text-[11px] font-bold text-white shadow-sm ${
+              journeyStatus === 'NEEDS_CONFIRMATION' ? 'bg-amber-600' : 'bg-emerald-600'
+            }`}
+          >
             <Navigation className="h-3 w-3 shrink-0" />
-            <span className="truncate">{groupMarker.sourceLabel}</span>
+            <span className="truncate">
+              {journeyStatus === 'NEEDS_CONFIRMATION'
+                ? 'Location unconfirmed (paused)'
+                : groupMarker.sourceLabel}
+            </span>
           </span>
         )}
       </div>

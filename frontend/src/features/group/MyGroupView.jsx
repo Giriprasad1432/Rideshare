@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  Clock,
   Crown,
   FlaskConical,
   Lock,
@@ -25,7 +26,7 @@ import { GroupChatSheet } from '../../components/chat/GroupChatSheet';
 import { ShareTripModal, SosModal } from '../../components/journey/JourneySafetyModals';
 import { LiveJourneyMap } from '../../components/journey/LiveJourneyMap';
 import { StartJourneyModal } from '../../components/journey/StartJourneyModal';
-import { Badge, Button, Card, EmptyState } from '../../components/ui/Primitives';
+import { Badge, Button, Card, EmptyState, Modal } from '../../components/ui/Primitives';
 import { useAuth } from '../../context/AuthContext';
 import { useSocket } from '../../context/SocketContext';
 import { useToast } from '../../context/ToastContext';
@@ -82,6 +83,10 @@ export function MyGroupView({
   const [pendingStartCoords, setPendingStartCoords] = useState(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [sosOpen, setSosOpen] = useState(false);
+  const [dropOffConfirmOpen, setDropOffConfirmOpen] = useState(false);
+  const [keepingAlive, setKeepingAlive] = useState(false);
+  const [confirmingActive, setConfirmingActive] = useState(false);
+  const [clockTick, setClockTick] = useState(() => Date.now());
 
   // Live location opt-in state (strictly OFF by default)
   const [sharingLive, setSharingLive] = useState(false);
@@ -284,6 +289,9 @@ export function MyGroupView({
     socket.on('journey:started', handleJourneyLifecycle);
     socket.on('journey:completed', handleJourneyLifecycle);
     socket.on('journey:cancelled', handleJourneyLifecycle);
+    socket.on('journey:stale_warning', handleJourneyLifecycle);
+    socket.on('journey:needs_confirmation', handleJourneyLifecycle);
+    socket.on('journey:confirmed_active', handleJourneyLifecycle);
 
     return () => {
       socket.off('chat:message', handleChatMessage);
@@ -291,6 +299,9 @@ export function MyGroupView({
       socket.off('journey:started', handleJourneyLifecycle);
       socket.off('journey:completed', handleJourneyLifecycle);
       socket.off('journey:cancelled', handleJourneyLifecycle);
+      socket.off('journey:stale_warning', handleJourneyLifecycle);
+      socket.off('journey:needs_confirmation', handleJourneyLifecycle);
+      socket.off('journey:confirmed_active', handleJourneyLifecycle);
     };
   }, [socket, activeGroup?._id, user?.id, chatOpen, loadGroupJourney, onGroupChanged]);
 
@@ -398,8 +409,30 @@ export function MyGroupView({
 
   const organizerId = getId(activeGroup?.createdBy);
   const isOrganizer = Boolean(user?.id) && Boolean(organizerId) && organizerId === String(user.id);
+  const journeyNeedsConfirmation =
+    activeGroup?.status === 'ACTIVE' && journey?.status === 'NEEDS_CONFIRMATION';
   const isJourneyActive =
-    activeGroup?.status === 'ACTIVE' && journey?.status === 'IN_PROGRESS';
+    activeGroup?.status === 'ACTIVE' &&
+    ['IN_PROGRESS', 'NEEDS_CONFIRMATION'].includes(journey?.status);
+
+  // Display-only countdown ticker from authoritative backend deadline timestamps
+  const hasActiveCountdown = Boolean(
+    activeGroup?.autoCancelAt || journey?.staleConfirmDeadlineAt
+  );
+  useEffect(() => {
+    if (!hasActiveCountdown) return undefined;
+    setClockTick(Date.now());
+    const id = window.setInterval(() => setClockTick(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasActiveCountdown, activeGroup?.autoCancelAt, journey?.staleConfirmDeadlineAt]);
+
+  const formatRemainingCountdown = (deadline) => {
+    if (!deadline) return '00:00';
+    const diffSec = Math.max(0, Math.ceil((new Date(deadline).getTime() - clockTick) / 1000));
+    const mins = Math.floor(diffSec / 60);
+    const secs = diffSec % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
 
   // Combine real member locations with optional dev-only simulated peer markers
   const mapLocations = useMemo(() => {
@@ -662,10 +695,15 @@ export function MyGroupView({
 
   const handleLeave = async () => {
     setBusy(true);
+    const wasActive = activeGroup?.status === 'ACTIVE';
     try {
       await stopLiveSharing();
       await groupApi.leave(activeGroup._id, false);
-      showToast({ type: 'info', title: 'Left the group' });
+      setDropOffConfirmOpen(false);
+      showToast({
+        type: 'info',
+        title: wasActive ? 'Dropped off from active trip' : 'Left the group',
+      });
       await onGroupChanged();
       onNavigate('home');
     } catch (error) {
@@ -825,19 +863,64 @@ export function MyGroupView({
     }
   };
 
+  const handleKeepGroupAlive = async () => {
+    if (!activeGroup?._id) return;
+    setKeepingAlive(true);
+    try {
+      await groupApi.keepAlive(activeGroup._id);
+      showToast({
+        type: 'success',
+        title: 'Group kept alive',
+        message: 'Extended for another 30 minutes.',
+      });
+      await onGroupChanged();
+    } catch (error) {
+      showToast({ type: 'error', title: 'Could not keep group alive', message: error.message });
+    } finally {
+      setKeepingAlive(false);
+    }
+  };
+
+  const handleConfirmStillRiding = async () => {
+    if (!journey?._id) return;
+    setConfirmingActive(true);
+    try {
+      const res = await journeyApi.confirmActive(journey._id);
+      if (res?.journey) setJourney(res.journey);
+      showToast({
+        type: 'success',
+        title: 'Trip confirmed active',
+        message: 'Live tracking stays active.',
+      });
+      await Promise.all([loadGroupJourney(), onGroupChanged()]);
+    } catch (error) {
+      showToast({ type: 'error', title: 'Could not confirm trip', message: error.message });
+    } finally {
+      setConfirmingActive(false);
+    }
+  };
+
   return (
     <div className="space-y-4 pb-16">
       {/* Main Group / Journey Overview Card */}
       <Card className="p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone={activeGroup.status === 'ACTIVE' ? 'emerald' : 'green'}>
+            <Badge tone={journeyNeedsConfirmation ? 'amber' : activeGroup.status === 'ACTIVE' ? 'emerald' : 'green'}>
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  activeGroup.status === 'ACTIVE' ? 'animate-pulse bg-white' : 'bg-emerald-600'
+                  journeyNeedsConfirmation
+                    ? 'bg-amber-600'
+                    : activeGroup.status === 'ACTIVE'
+                      ? 'animate-pulse bg-white'
+                      : 'bg-emerald-600'
                 }`}
               />
-              {activeGroup.status === 'ACTIVE' ? 'IN PROGRESS' : activeGroup.status}
+              {journeyNeedsConfirmation
+                ? 'NEEDS CONFIRMATION'
+                : activeGroup.status === 'ACTIVE'
+                  ? 'IN PROGRESS'
+                  : activeGroup.status}
             </Badge>
             {isOrganizer && (
               <Badge tone="slate">
@@ -906,6 +989,79 @@ export function MyGroupView({
               : 'Matching is closed. Check in at pickup so the organizer sees you are nearby.'}
           </div>
         )}
+
+        {/* Authoritative Keep Alive / Expiry Countdown Banner (FORMING & READY) */}
+        {activeGroup.status !== 'ACTIVE' && activeGroup.autoCancelAt && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
+            <div className="flex items-start gap-2.5">
+              <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <div>
+                <p className="font-bold">
+                  {activeMembers.length <= 1
+                    ? `Expiring in ${formatRemainingCountdown(activeGroup.autoCancelAt)} (no matches yet)`
+                    : `Group inactive — closing in ${formatRemainingCountdown(activeGroup.autoCancelAt)}`}
+                </p>
+                <p className="mt-0.5 text-[11px] text-amber-800">
+                  {activeMembers.length <= 1
+                    ? 'If no riders join before the timer ends, this unmatched group will expire.'
+                    : (activeGroup.keepAliveCount || 0) < 2
+                      ? `Tap Keep alive to extend by 30 minutes (${activeGroup.keepAliveCount || 0}/2 extensions used).`
+                      : 'Maximum Keep Alive extensions reached (2/2). Start the journey or the group will cancel.'}
+                </p>
+              </div>
+            </div>
+            {activeMembers.length > 1 && (activeGroup.keepAliveCount || 0) < 2 && (
+              <Button
+                size="sm"
+                loading={keepingAlive}
+                onClick={handleKeepGroupAlive}
+              >
+                Keep alive (+30m)
+              </Button>
+            )}
+          </div>
+        )}
+
+        {/* Stationary Journey Warning / Confirmation Required Banner */}
+        {isJourneyActive &&
+          (journeyNeedsConfirmation || journey?.staleConfirmDeadlineAt) && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <div>
+                  <p className="font-bold">
+                    {journeyNeedsConfirmation
+                      ? 'Trip needs confirmation — live location is paused'
+                      : `Stationary GPS detected — confirm within ${formatRemainingCountdown(journey?.staleConfirmDeadlineAt)}`}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-amber-800">
+                    {journeyNeedsConfirmation
+                      ? 'No GPS movement or response was seen for 60+ min. Confirm if you are still riding, or complete the trip once finished.'
+                      : 'No movement or trip activity for 60 minutes. Confirm if everyone is still riding.'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  loading={confirmingActive}
+                  onClick={handleConfirmStillRiding}
+                >
+                  Still riding
+                </Button>
+                {isOrganizer && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={busy}
+                    onClick={handleCompleteJourney}
+                  >
+                    Complete trip
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
 
         {/* Lifecycle Action Row */}
         <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-100 pt-4">
@@ -993,10 +1149,20 @@ export function MyGroupView({
             )}
           </Button>
 
-          {activeGroup.status !== 'ACTIVE' && (
+          {activeGroup.status !== 'ACTIVE' ? (
             <Button size="sm" variant="danger" loading={busy} onClick={handleLeave}>
               <LogOut className="h-3.5 w-3.5" />
               Leave group
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant="danger"
+              loading={busy}
+              onClick={() => setDropOffConfirmOpen(true)}
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Drop off / Leave
             </Button>
           )}
         </div>
@@ -1015,7 +1181,7 @@ export function MyGroupView({
               </p>
             </div>
 
-            {isJourneyActive && (
+            {journey?.status === 'IN_PROGRESS' && (
               <button
                 type="button"
                 onClick={toggleLiveSharing}
@@ -1299,6 +1465,50 @@ export function MyGroupView({
         journey={journey}
         latestCoordinates={myLiveCoords}
       />
+
+      {/* Drop Off / Leave Active Trip Confirmation */}
+      <Modal
+        open={dropOffConfirmOpen}
+        onClose={() => !busy && setDropOffConfirmOpen(false)}
+        title="Drop off from active trip?"
+        subtitle="Confirm you have arrived or want to leave this ongoing ride."
+      >
+        <div className="space-y-4 text-xs text-slate-600">
+          <div className="space-y-2 rounded-2xl border border-amber-200 bg-amber-50/70 p-3 text-amber-900">
+            <p>
+              Leaving now will stop your live GPS sharing and revoke any live trip link you created.
+            </p>
+            {activeMembers.length <= 1 ? (
+              <p className="font-semibold">
+                You are the last active rider, so leaving will mark this trip as completed.
+              </p>
+            ) : isOrganizer ? (
+              <p className="font-semibold">
+                Organizer control will automatically transfer to another rider so the rest of the group can continue the trip.
+              </p>
+            ) : (
+              <p>
+                The remaining riders can continue tracking and finish the journey on the map.
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => setDropOffConfirmOpen(false)}
+            >
+              Stay in trip
+            </Button>
+            <Button size="sm" variant="danger" loading={busy} onClick={handleLeave}>
+              <LogOut className="h-3.5 w-3.5" />
+              Confirm drop off
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

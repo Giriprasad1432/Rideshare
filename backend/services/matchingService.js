@@ -4,6 +4,7 @@ const TravelGroup = require('../models/TravelGroup');
 const ConnectionRequest = require('../models/ConnectionRequest');
 const AppError = require('../utils/AppError');
 const { emitToUser, emitToGroup } = require('../socket/emitter');
+const { processLifecycleSweep } = require('./lifecycleService');
 const {
   haversineDistanceMeters,
   metersToRadians,
@@ -411,29 +412,6 @@ async function findMatchesForGroup(groupId, userId, options = {}) {
   };
 }
 
-async function expireStaleRecords(now = new Date()) {
-  const [expiredRequests, expiredConnections, readyGroups] = await Promise.all([
-    TravelRequest.updateMany(
-      { status: 'SEARCHING', expiresAt: { $lte: now } },
-      { $set: { status: 'EXPIRED' } }
-    ),
-    ConnectionRequest.updateMany(
-      { status: 'PENDING', expiresAt: { $lte: now } },
-      { $set: { status: 'EXPIRED' } }
-    ),
-    TravelGroup.updateMany(
-      { status: 'FORMING', matchingWindowEndsAt: { $lte: now } },
-      { $set: { status: 'READY' } }
-    ),
-  ]);
-
-  return {
-    expiredRequests: expiredRequests.modifiedCount,
-    expiredConnections: expiredConnections.modifiedCount,
-    closedFormingGroups: readyGroups.modifiedCount,
-  };
-}
-
 async function createSuggestionIfAbsent(filter, doc) {
   const existing = await ConnectionRequest.findOne({
     ...filter,
@@ -463,7 +441,7 @@ async function runMatchingSweep() {
   isSweeping = true;
   try {
     const now = new Date();
-    const expiryStats = await expireStaleRecords(now);
+    const expiryStats = await processLifecycleSweep(now);
 
     const [searchingRequests, formingGroups] = await Promise.all([
       TravelRequest.find({ status: 'SEARCHING', expiresAt: { $gt: now } }).limit(200),

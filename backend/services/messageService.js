@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const Message = require('../models/Message');
 const TravelGroup = require('../models/TravelGroup');
 const AppError = require('../utils/AppError');
+const { touchGroupActivity, touchJourneyActivity } = require('./lifecycleService');
 
 const CHAT_WRITABLE_GROUP_STATUSES = ['FORMING', 'READY', 'ACTIVE'];
 
@@ -66,6 +67,11 @@ async function sendTextMessage(userId, groupId, rawText) {
     text,
     messageType: 'TEXT',
   });
+
+  await Promise.all([
+    touchGroupActivity(group._id),
+    touchJourneyActivity(group._id),
+  ]);
 
   return Message.findById(created._id).populate(
     'senderId',

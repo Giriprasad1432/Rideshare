@@ -3,7 +3,13 @@ const { isValidLngLat } = require('./schemas/locationSchema');
 
 const { Schema } = mongoose;
 
-const JOURNEY_STATUSES = ['NOT_STARTED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'];
+const JOURNEY_STATUSES = [
+  'NOT_STARTED',
+  'IN_PROGRESS',
+  'NEEDS_CONFIRMATION',
+  'COMPLETED',
+  'CANCELLED',
+];
 const START_METHODS = ['GPS', 'MANUAL'];
 const LOCATION_WARNING_REASONS = ['OUTSIDE_GEOFENCE', 'LOCATION_UNAVAILABLE'];
 
@@ -114,6 +120,36 @@ const journeySchema = new Schema(
       type: Date,
       default: null,
     },
+    lastMovementAt: {
+      type: Date,
+      default: null,
+    },
+    lastTripActivityAt: {
+      type: Date,
+      default: null,
+    },
+    movementAnchorCoordinates: {
+      type: [Number],
+      default: undefined,
+      validate: {
+        validator(coords) {
+          return coords === undefined || coords === null || isValidLngLat(coords);
+        },
+        message: 'movementAnchorCoordinates must be [longitude, latitude] with valid bounds',
+      },
+    },
+    staleWarningSentAt: {
+      type: Date,
+      default: null,
+    },
+    staleConfirmDeadlineAt: {
+      type: Date,
+      default: null,
+    },
+    sosTriggeredAt: {
+      type: Date,
+      default: null,
+    },
     // Stores only the latest location per member for V1 (live broadcasts happen over Socket.IO)
     memberLocations: {
       type: [memberLocationSchema],
@@ -143,6 +179,7 @@ journeySchema.index({ 'shareLinks.token': 1 });
 journeySchema.statics.STATUSES = Object.freeze({
   NOT_STARTED: 'NOT_STARTED',
   IN_PROGRESS: 'IN_PROGRESS',
+  NEEDS_CONFIRMATION: 'NEEDS_CONFIRMATION',
   COMPLETED: 'COMPLETED',
   CANCELLED: 'CANCELLED',
 });
@@ -158,7 +195,9 @@ journeySchema.index(
   { groupId: 1 },
   {
     unique: true,
-    partialFilterExpression: { status: { $in: ['NOT_STARTED', 'IN_PROGRESS'] } },
+    partialFilterExpression: {
+      status: { $in: ['NOT_STARTED', 'IN_PROGRESS', 'NEEDS_CONFIRMATION'] },
+    },
     name: 'unique_active_journey_per_group',
   }
 );

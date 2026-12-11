@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-require('../models/Journey');
+const Journey = require('../models/Journey');
 const TravelGroup = require('../models/TravelGroup');
 const TravelRequest = require('../models/TravelRequest');
 const ConnectionRequest = require('../models/ConnectionRequest');
@@ -9,6 +9,7 @@ const { runWithOptionalTransaction } = require('../utils/transaction');
 const { isValidLngLat } = require('../models/schemas/locationSchema');
 const { haversineDistanceMeters } = require('../utils/geo');
 const { postSystemMessage } = require('./messageService');
+const { LIFECYCLE_CONFIG } = require('./lifecycleService');
 const {
   emitToGroup,
   emitToUser,
@@ -94,6 +95,7 @@ async function createGroupFromRequest(userId, payload = {}) {
           isPubliclyDiscoverable,
           willingToConnect,
           matchingWindowEndsAt: cutoff,
+          lastActivityAt: now,
         },
       ],
       opts
@@ -158,13 +160,11 @@ async function leaveGroup(userId, groupId, { reopenRequest = false } = {}) {
       throw new AppError(403, 'You are not an active member of this group', 'NOT_A_MEMBER');
     }
 
-    if (group.status === 'ACTIVE') {
-      throw new AppError(409, 'Cannot leave a group while the journey is in progress', 'JOURNEY_IN_PROGRESS');
-    }
-
     if (['COMPLETED', 'CANCELLED'].includes(group.status)) {
       throw new AppError(409, `Group is already ${group.status.toLowerCase()}`, 'GROUP_CLOSED');
     }
+
+    const wasActiveTrip = group.status === 'ACTIVE';
 
     let leftMember = null;
     for (const member of group.members) {
@@ -176,12 +176,28 @@ async function leaveGroup(userId, groupId, { reopenRequest = false } = {}) {
     }
 
     const remainingActive = group.members.filter((m) => m.status === 'ACTIVE');
+    let newOrganizerId = null;
+    const now = new Date();
+
     if (remainingActive.length === 0) {
-      group.status = 'CANCELLED';
+      group.status = wasActiveTrip ? 'COMPLETED' : 'CANCELLED';
       group.willingToConnect = false;
-    } else if (String(group.createdBy) === String(userId)) {
-      // Auto-transfer organizer role so the remaining group is never deadlocked
-      group.createdBy = remainingActive[0].userId;
+      group.inactivityWarningSentAt = null;
+      group.autoCancelAt = null;
+      if (!wasActiveTrip && !group.journeyId) {
+        group.cleanupAt = new Date(now.getTime() + LIFECYCLE_CONFIG.cancelledGroupRetentionMs);
+      }
+    } else {
+      if (String(group.createdBy) === String(userId)) {
+        // Auto-transfer organizer role so the remaining group is never deadlocked
+        group.createdBy = remainingActive[0].userId;
+        newOrganizerId = String(remainingActive[0].userId);
+      }
+      if (!wasActiveTrip) {
+        group.lastActivityAt = now;
+        group.inactivityWarningSentAt = null;
+        group.autoCancelAt = null;
+      }
     }
 
     await group.save(opts);
@@ -190,7 +206,9 @@ async function leaveGroup(userId, groupId, { reopenRequest = false } = {}) {
       const reqDoc = await TravelRequest.findById(leftMember.travelRequestId).session(session);
       if (reqDoc && reqDoc.status === 'MATCHED') {
         const now = new Date();
-        if (reopenRequest && reqDoc.expiresAt > now) {
+        if (wasActiveTrip) {
+          reqDoc.status = 'COMPLETED';
+        } else if (reopenRequest && reqDoc.expiresAt > now) {
           reqDoc.status = 'SEARCHING';
           reqDoc.groupId = null;
         } else {
@@ -200,7 +218,40 @@ async function leaveGroup(userId, groupId, { reopenRequest = false } = {}) {
       }
     }
 
-    if (group.status === 'CANCELLED') {
+    let journeyDoc = null;
+    let journeyAutoCompleted = false;
+
+    if (wasActiveTrip) {
+      const journey = await Journey.findOne({ groupId: group._id }).session(session);
+      if (journey && ['IN_PROGRESS', 'NEEDS_CONFIRMATION'].includes(journey.status)) {
+        journey.memberLocations = (journey.memberLocations || []).filter(
+          (loc) => String(loc.userId) !== String(userId)
+        );
+        for (const link of journey.shareLinks || []) {
+          if (!link.revokedAt && String(link.createdBy) === String(userId)) {
+            link.revokedAt = now;
+          } else if (
+            remainingActive.length === 0 &&
+            !link.revokedAt &&
+            link.expiresAt > now
+          ) {
+            link.expiresAt = new Date(now.getTime() + 15 * 60 * 1000);
+          }
+        }
+
+        if (remainingActive.length === 0) {
+          journey.status = 'COMPLETED';
+          journey.endedAt = now;
+          journey.memberLocations = [];
+          journeyAutoCompleted = true;
+        }
+
+        await journey.save(opts);
+        journeyDoc = journey;
+      }
+    }
+
+    if (['CANCELLED', 'COMPLETED'].includes(group.status)) {
       await ConnectionRequest.updateMany(
         {
           status: 'PENDING',
@@ -212,17 +263,44 @@ async function leaveGroup(userId, groupId, { reopenRequest = false } = {}) {
     }
 
     const actorName = await getUserDisplayName(userId);
-    const systemMessage = await postSystemMessage(
-      group._id,
-      `${actorName || 'A member'} left the group.`,
-      session
-    );
+    let leaveText = `${actorName || 'A member'} left the group.`;
+    if (wasActiveTrip) {
+      leaveText = journeyAutoCompleted
+        ? `${actorName || 'A rider'} dropped off. All riders have left, so the journey is complete.`
+        : `${actorName || 'A rider'} dropped off and left the active trip.`;
+    }
+    const systemMessage = await postSystemMessage(group._id, leaveText, session);
 
     const remainingUserIds = remainingActive.map((m) => String(m.userId));
-    return { group, systemMessage, actorName, remainingUserIds };
+    return {
+      group,
+      systemMessage,
+      actorName,
+      remainingUserIds,
+      wasActiveTrip,
+      newOrganizerId,
+      journeyDoc,
+      journeyAutoCompleted,
+    };
   });
 
   leaveUserFromGroupRoom(userId, groupId);
+
+  if (result.wasActiveTrip && result.journeyDoc) {
+    emitToGroup(groupId, 'journey:location_updated', {
+      groupId: String(groupId),
+      journeyId: String(result.journeyDoc._id),
+      userId: String(userId),
+      sharing: false,
+      updatedAt: new Date().toISOString(),
+    });
+    if (result.journeyAutoCompleted) {
+      emitToGroup(groupId, 'journey:completed', {
+        journey: result.journeyDoc,
+        groupId: String(groupId),
+      });
+    }
+  }
 
   const payload = {
     groupId: String(groupId),
@@ -230,6 +308,8 @@ async function leaveGroup(userId, groupId, { reopenRequest = false } = {}) {
     status: result.group.status,
     actorId: String(userId),
     actorName: result.actorName,
+    wasActiveTrip: result.wasActiveTrip,
+    ...(result.newOrganizerId ? { newOrganizerId: result.newOrganizerId } : {}),
   };
 
   emitToGroup(groupId, 'chat:message', result.systemMessage);
@@ -259,8 +339,12 @@ async function closeGroupMatching(userId, groupId) {
       throw new AppError(409, 'Only FORMING groups can close matching', 'INVALID_GROUP_STATE');
     }
 
+    const now = new Date();
     group.status = 'READY';
     group.willingToConnect = false;
+    group.lastActivityAt = now;
+    group.inactivityWarningSentAt = null;
+    group.autoCancelAt = null;
     await group.save(opts);
 
     await ConnectionRequest.updateMany(
@@ -323,6 +407,9 @@ async function reopenGroupMatching(userId, groupId) {
 
     group.status = 'FORMING';
     group.willingToConnect = true;
+    group.lastActivityAt = now;
+    group.inactivityWarningSentAt = null;
+    group.autoCancelAt = null;
     await group.save(opts);
 
     const systemMessage = await postSystemMessage(
@@ -411,10 +498,15 @@ async function splitGroup(userId, groupId, { memberUserIds } = {}) {
           isPubliclyDiscoverable: group.isPubliclyDiscoverable,
           willingToConnect: group.status === 'FORMING',
           matchingWindowEndsAt: group.matchingWindowEndsAt,
+          lastActivityAt: new Date(),
         },
       ],
       opts
     );
+
+    group.lastActivityAt = new Date();
+    group.inactivityWarningSentAt = null;
+    group.autoCancelAt = null;
 
     const movedRequestIds = movingMembers.map((m) => m.travelRequestId);
     await Promise.all([
@@ -500,6 +592,9 @@ async function checkInAtPickup(userId, groupId, { coordinates } = {}) {
       };
     }
   }
+  group.lastActivityAt = now;
+  group.inactivityWarningSentAt = null;
+  group.autoCancelAt = null;
   await group.save();
 
   const allowedRadiusMeters = group.pickupRadiusMeters || 1000;

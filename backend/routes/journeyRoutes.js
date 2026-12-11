@@ -18,6 +18,7 @@ router.delete('/:id/location', journeyController.stopLocationSharing);
 router.post('/:id/sos', journeyController.sendSosAlert);
 router.post('/:id/share', journeyController.createShareLink);
 router.delete('/:id/share', journeyController.revokeShareLinks);
+router.post('/:id/confirm-active', journeyController.confirmActiveJourney);
 router.post('/:id/complete', journeyController.completeJourney);
 router.post('/:id/cancel', journeyController.cancelJourney);
 

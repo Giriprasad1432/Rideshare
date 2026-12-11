@@ -61,6 +61,7 @@ export const groupApi = {
     apiRequest(`/groups/${id}/leave`, { method: 'POST', body: { reopenRequest } }),
   closeMatching: (id) => apiRequest(`/groups/${id}/close-matching`, { method: 'PATCH' }),
   reopenMatching: (id) => apiRequest(`/groups/${id}/reopen-matching`, { method: 'PATCH' }),
+  keepAlive: (id) => apiRequest(`/groups/${id}/keep-alive`, { method: 'POST' }),
   checkIn: (id, coordinates) =>
     apiRequest(`/groups/${id}/checkin`, { method: 'POST', body: { coordinates } }),
   split: (id, memberUserIds) =>
@@ -87,6 +88,7 @@ export const journeyApi = {
   revokeShare: (id) => apiRequest(`/journeys/${id}/share`, { method: 'DELETE' }),
   getShared: (token) =>
     apiRequest(`/journeys/shared/${encodeURIComponent(token)}`, { skipAuth: true }),
+  confirmActive: (id) => apiRequest(`/journeys/${id}/confirm-active`, { method: 'POST' }),
   complete: (id) => apiRequest(`/journeys/${id}/complete`, { method: 'POST' }),
   cancel: (id) => apiRequest(`/journeys/${id}/cancel`, { method: 'POST' }),
 };

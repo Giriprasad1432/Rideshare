@@ -6,6 +6,7 @@ const User = require('../models/User');
 const AppError = require('../utils/AppError');
 const { runWithOptionalTransaction } = require('../utils/transaction');
 const { postSystemMessage } = require('./messageService');
+const { LIFECYCLE_CONFIG, touchGroupActivity } = require('./lifecycleService');
 const { emitToUser, emitToGroup, leaveUserFromGroupRoom } = require('../socket/emitter');
 
 async function getUserDisplayName(userId) {
@@ -332,6 +333,9 @@ async function finalizeRequestToGroup(conn, userId, now, session) {
     joinedAt: now,
     status: 'ACTIVE',
   });
+  group.lastActivityAt = now;
+  group.inactivityWarningSentAt = null;
+  group.autoCancelAt = null;
   await group.save(opts);
 
   reqDoc.status = 'MATCHED';
@@ -417,6 +421,7 @@ async function finalizeRequestToRequest(conn, userId, now, session) {
         maxMembers: 8,
         status: 'FORMING',
         matchingWindowEndsAt,
+        lastActivityAt: now,
       },
     ],
     opts
@@ -512,6 +517,13 @@ async function finalizeGroupToGroupMerge(conn, userId, now, session) {
 
   donor.status = 'CANCELLED';
   donor.willingToConnect = false;
+  donor.inactivityWarningSentAt = null;
+  donor.autoCancelAt = null;
+  donor.cleanupAt = new Date(now.getTime() + LIFECYCLE_CONFIG.cancelledGroupRetentionMs);
+
+  survivor.lastActivityAt = now;
+  survivor.inactivityWarningSentAt = null;
+  survivor.autoCancelAt = null;
 
   const donorRequestIds = donorActiveMembers.map((m) => m.travelRequestId);
   await Promise.all([
@@ -626,6 +638,8 @@ async function respondToConnection(userId, connectionId, action) {
       conn.reviewedBy = userId;
       conn.reviewedAt = now;
       await conn.save(opts);
+      if (conn.travelGroupId) await touchGroupActivity(conn.travelGroupId, now, session);
+      if (conn.sourceGroupId) await touchGroupActivity(conn.sourceGroupId, now, session);
       return { connection: conn, merged: false, targetUserId };
     }
 
@@ -640,6 +654,8 @@ async function respondToConnection(userId, connectionId, action) {
 
     if (!conn.isMutuallyAccepted()) {
       await conn.save(opts);
+      if (conn.travelGroupId) await touchGroupActivity(conn.travelGroupId, now, session);
+      if (conn.sourceGroupId) await touchGroupActivity(conn.sourceGroupId, now, session);
       return {
         connection: conn,
         awaitingOtherSide: true,

@@ -1,5 +1,6 @@
 const groupDiscoveryService = require('../services/groupDiscoveryService');
 const groupService = require('../services/groupService');
+const lifecycleService = require('../services/lifecycleService');
 
 async function getAvailableGroups(req, res) {
   const groups = await groupDiscoveryService.listAvailableGroups(req.query);
@@ -87,6 +88,15 @@ async function checkInAtPickup(req, res) {
   });
 }
 
+async function keepGroupAlive(req, res) {
+  const result = await lifecycleService.confirmKeepAlive(req.user._id, req.params.id);
+
+  res.status(200).json({
+    success: true,
+    data: result,
+  });
+}
+
 module.exports = {
   getAvailableGroups,
   createGroup,
@@ -97,4 +107,5 @@ module.exports = {
   reopenGroupMatching,
   splitGroup,
   checkInAtPickup,
+  keepGroupAlive,
 };
