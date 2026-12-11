@@ -7,7 +7,11 @@ const AppError = require('../utils/AppError');
 const { runWithOptionalTransaction } = require('../utils/transaction');
 const { triggerMatchingSweepAsync } = require('./matchingService');
 const { postSystemMessage } = require('./messageService');
-const { emitToGroup, emitToUser } = require('../socket/emitter');
+const {
+  emitToGroup,
+  emitToUser,
+  leaveUserFromGroupRoom,
+} = require('../socket/emitter');
 
 function computeExpiresAt(expectedDeparture, maxWaitingTime) {
   return new Date(expectedDeparture.getTime() + maxWaitingTime * 60 * 1000);
@@ -256,6 +260,7 @@ async function cancelRequest(userId, requestId) {
         for (const member of group.members) {
           if (member.status === 'ACTIVE' && String(member.userId) === String(userId)) {
             member.status = 'LEFT';
+            member.lastKnownLocation = undefined;
           }
         }
 
@@ -300,6 +305,7 @@ async function cancelRequest(userId, requestId) {
   });
 
   if (result.affectedGroupId) {
+    leaveUserFromGroupRoom(userId, result.affectedGroupId);
     if (result.systemMessage) {
       emitToGroup(result.affectedGroupId, 'chat:message', result.systemMessage);
     }

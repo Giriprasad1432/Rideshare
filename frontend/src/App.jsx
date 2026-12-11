@@ -18,14 +18,20 @@ function getId(val) {
 
 function connectionNeedsUserAction(conn, currentUserId, currentGroup) {
   if (!conn || conn.status !== 'PENDING') return false;
+  const isGroupOrganizer =
+    Boolean(currentGroup?._id) &&
+    getId(currentGroup.createdBy) === String(currentUserId || '');
   if (conn.connectionType === 'GROUP_TO_GROUP' && currentGroup?._id) {
+    if (!isGroupOrganizer) return false;
     const isSource = getId(conn.sourceGroupId) === getId(currentGroup._id);
     return isSource ? !conn.requesterAccepted : !conn.groupAccepted;
   }
   const isGroupSide =
     Boolean(currentGroup?._id) && getId(conn.travelGroupId) === getId(currentGroup._id);
   const isInitiator = getId(conn.requesterId) === String(currentUserId || '');
-  if (isGroupSide) return !conn.groupAccepted;
+  if (isGroupSide) {
+    return isGroupOrganizer ? !conn.groupAccepted : false;
+  }
   return isInitiator ? !conn.requesterAccepted : !conn.groupAccepted;
 }
 
@@ -93,11 +99,16 @@ function RideshareApp() {
     return () => clearInterval(timer);
   }, [bootstrapping, isVerified, connected, syncUserTravelState]);
 
-  // Join the user's active group room whenever activeGroup updates
+  // Join the user's active group room and automatically leave when leaving/changing groups
   useEffect(() => {
-    if (socket && connected && activeGroup?._id) {
-      socket.emit('group:join', { groupId: activeGroup._id });
+    if (!socket || !connected || !activeGroup?._id) {
+      return undefined;
     }
+    const groupId = activeGroup._id;
+    socket.emit('group:join', { groupId });
+    return () => {
+      socket.emit('group:leave', { groupId });
+    };
   }, [socket, connected, activeGroup?._id]);
 
   // Real-time incoming request & acceptance notifications

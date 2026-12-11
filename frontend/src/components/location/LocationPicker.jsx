@@ -1,15 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Crosshair, Map as MapIcon, MapPin, Navigation, SlidersHorizontal, X } from 'lucide-react';
+import { Loader2, LocateFixed, MapPin, MapPinned, Navigation, SlidersHorizontal, X } from 'lucide-react';
+import { DEFAULT_HUBS, filterDefaultHubs, searchPlacesOnline } from '../../utils/locationSearch';
 import { GoogleMapPickerModal } from './GoogleMapPickerModal';
 
-export const PRESET_HUBS = [
-  { label: 'Vizianagaram Bus Stand', area: 'Vizianagaram', lng: 83.4084, lat: 18.1067 },
-  { label: 'JNTU-GV Campus', area: 'Vizianagaram', lng: 83.3772, lat: 18.1516 },
-  { label: 'Vizianagaram Rly Stn', area: 'Vizianagaram', lng: 83.4126, lat: 18.1112 },
-  { label: 'Vizag Railway Station', area: 'Visakhapatnam', lng: 83.2899, lat: 17.7215 },
-  { label: 'Dwaraka Nagar, Vizag', area: 'Visakhapatnam', lng: 83.305, lat: 17.727 },
-  { label: 'MVP Colony, Vizag', area: 'Visakhapatnam', lng: 83.3324, lat: 17.7418 },
-];
+export const PRESET_HUBS = DEFAULT_HUBS;
 
 export function createLocationValue(hub) {
   return {
@@ -27,6 +21,7 @@ export function LocationPicker({
   value,
   onChange,
   variant = 'pickup',
+  partnerLocation = null,
   showGpsQuickAction = false,
   onGpsError,
 }) {
@@ -35,6 +30,8 @@ export function LocationPicker({
   const [showCoords, setShowCoords] = useState(false);
   const [showMap, setShowMap] = useState(false);
   const [locating, setLocating] = useState(false);
+  const [onlineResults, setOnlineResults] = useState([]);
+  const [searchingPlaces, setSearchingPlaces] = useState(false);
 
   const address = value?.address || '';
   const lng = value?.coordinates?.coordinates?.[0] ?? '';
@@ -50,16 +47,65 @@ export function LocationPicker({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
-  const filteredHubs = useMemo(() => {
-    const query = address.trim().toLowerCase();
-    if (!query || PRESET_HUBS.some((h) => h.label.toLowerCase() === query)) {
-      return PRESET_HUBS;
-    }
-    const matches = PRESET_HUBS.filter(
-      (h) => h.label.toLowerCase().includes(query) || h.area.toLowerCase().includes(query)
-    );
-    return matches.length > 0 ? matches : PRESET_HUBS;
+  const isExactPreset = useMemo(() => {
+    const q = address.trim().toLowerCase();
+    return Boolean(q) && DEFAULT_HUBS.some((h) => h.label.toLowerCase() === q);
   }, [address]);
+
+  // Debounced live search when typing 2+ characters
+  useEffect(() => {
+    const query = address.trim();
+    if (!focused || query.length < 2 || isExactPreset) {
+      setOnlineResults([]);
+      setSearchingPlaces(false);
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    setSearchingPlaces(true);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const results = await searchPlacesOnline(query, { signal: controller.signal, limit: 7 });
+        if (!controller.signal.aborted) {
+          setOnlineResults(results);
+        }
+      } catch (err) {
+        if (err?.name !== 'AbortError' && !controller.signal.aborted) {
+          setOnlineResults([]);
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setSearchingPlaces(false);
+        }
+      }
+    }, 320);
+
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [address, focused, isExactPreset]);
+
+  const displayedSuggestions = useMemo(() => {
+    const query = address.trim();
+    if (!query || isExactPreset) {
+      return DEFAULT_HUBS;
+    }
+
+    const defaultMatches = filterDefaultHubs(query);
+    const seenLabels = new Set(defaultMatches.map((h) => h.label.toLowerCase()));
+    const merged = [...defaultMatches];
+
+    for (const item of onlineResults) {
+      if (!seenLabels.has(item.label.toLowerCase())) {
+        seenLabels.add(item.label.toLowerCase());
+        merged.push(item);
+      }
+    }
+
+    return merged;
+  }, [address, isExactPreset, onlineResults]);
 
   const updateAddress = (nextAddress) => {
     onChange({
@@ -177,22 +223,26 @@ export function LocationPicker({
               setFocused(false);
               setShowMap(true);
             }}
-            title={`Select ${label || 'location'} on Google Maps`}
-            aria-label={`Select ${label || 'location'} on Google Maps`}
+            title={`Pick ${label || 'location'} on map`}
+            aria-label={`Pick ${label || 'location'} on map`}
             className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 transition-colors hover:bg-emerald-100"
           >
-            <MapIcon className="h-4 w-4" />
+            <MapPinned className="h-4 w-4" />
           </button>
           {showGpsQuickAction && (
             <button
               type="button"
               onClick={handleUseGps}
               disabled={locating}
-              title="Use current GPS location"
-              aria-label="Use current GPS location"
+              title="Use current live GPS location"
+              aria-label="Use current live GPS location"
               className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 transition-colors hover:bg-emerald-100 disabled:opacity-50"
             >
-              <Crosshair className={`h-4 w-4 ${locating ? 'animate-spin' : ''}`} />
+              {locating ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <LocateFixed className="h-4 w-4" />
+              )}
             </button>
           )}
         </div>
@@ -200,40 +250,58 @@ export function LocationPicker({
 
       {/* Focused Hub Suggestions Dropdown */}
       {focused && (
-        <div className=" absolute inset-x-0 top-full z-40 mt-1.5 overflow-hidden rounded-2xl border border-emerald-950/10 bg-white shadow-xl shadow-emerald-950/10">
+        <div className="absolute inset-x-0 top-full z-40 mt-1.5 overflow-hidden rounded-2xl border border-emerald-950/10 bg-white shadow-xl shadow-emerald-950/10">
           <div
-            className={`overflow-y-auto flex flex-col gap-3 overscroll-contain touch-pan-y py-1 ${
-              isPickup ? 'max-h-40 md:max-h-42' : 'max-h-24'
+            className={`flex flex-col gap-0.5 overflow-y-auto overscroll-contain touch-pan-y py-1 ${
+              isPickup ? 'max-h-36 sm:max-h-44 md:max-h-48' : 'max-h-28 sm:max-h-32 md:max-h-36'
             }`}
           >
-            {filteredHubs.map((hub) => {
-              const selected = address === hub.label;
-              return (
-                <button
-                  key={hub.label}
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    onChange(createLocationValue(hub));
-                    setFocused(false);
-                  }}
-                  className={`flex w-full items-center justify-between px-3.5 py-2 text-left text-xs transition-colors ${
-                    selected
-                      ? 'bg-emerald-50 font-semibold text-emerald-900'
-                      : 'text-[#0b1f16] hover:bg-emerald-50/50'
-                  }`}
-                >
-                  <span className="flex items-center gap-2 truncate">
-                    <Navigation className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                    <span className="truncate">{hub.label}</span>
-                  </span>
-                  <span className="ml-2 shrink-0 text-[11px] text-slate-500">{hub.area}</span>
-                </button>
-              );
-            })}
+            {searchingPlaces && (
+              <div className="flex items-center gap-2 px-3 py-1.5 text-[11px] font-medium text-emerald-700 sm:px-3.5">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                Searching places...
+              </div>
+            )}
+            {displayedSuggestions.length === 0 && !searchingPlaces ? (
+              <div className="px-3 py-2 text-xs text-slate-500 sm:px-3.5">
+                No places found. Try another keyword or pick on the map.
+              </div>
+            ) : (
+              displayedSuggestions.map((hub) => {
+                const selected = address === hub.label;
+                return (
+                  <button
+                    key={hub.id || hub.label}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      onChange(createLocationValue(hub));
+                      setFocused(false);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors sm:px-3.5 sm:py-2.5 ${
+                      selected
+                        ? 'bg-emerald-50 font-semibold text-emerald-900'
+                        : 'text-[#0b1f16] hover:bg-emerald-50/50'
+                    }`}
+                  >
+                    <span className="flex min-w-0 flex-1 items-center gap-2">
+                      <Navigation
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          hub.isLiveResult ? 'text-teal-600' : 'text-emerald-600'
+                        }`}
+                      />
+                      <span className="truncate">{hub.label}</span>
+                    </span>
+                    <span className="max-w-[38%] shrink-0 truncate text-[11px] text-slate-500 sm:max-w-[44%]">
+                      {hub.area}
+                    </span>
+                  </button>
+                );
+              })
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-[#f6faf7] px-3.5 py-2 ">
+          <div className="flex items-center justify-between gap-2 border-t border-slate-100 bg-[#f6faf7] px-3 py-2 sm:px-3.5">
             <button
               type="button"
               onMouseDown={(e) => {
@@ -241,12 +309,16 @@ export function LocationPicker({
                 handleUseGps();
               }}
               disabled={locating}
-              className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 hover:text-emerald-800"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-semibold text-emerald-700 hover:text-emerald-800"
             >
-              <Crosshair className="h-3.5 w-3.5" />
-              {locating ? 'Getting GPS...' : 'Use GPS location'}
+              {locating ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <LocateFixed className="h-3.5 w-3.5" />
+              )}
+              <span>{locating ? 'Locating...' : 'Use GPS'}</span>
             </button>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5 sm:gap-3.5">
               <button
                 type="button"
                 onMouseDown={(e) => {
@@ -254,10 +326,10 @@ export function LocationPicker({
                   setFocused(false);
                   setShowMap(true);
                 }}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:text-emerald-800"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-semibold text-emerald-700 hover:text-emerald-800"
               >
-                <MapIcon className="h-3.5 w-3.5" />
-                Pick on map
+                <MapPinned className="h-3.5 w-3.5" />
+                <span>Pick on map</span>
               </button>
               <button
                 type="button"
@@ -266,10 +338,13 @@ export function LocationPicker({
                   setShowCoords((prev) => !prev);
                   setFocused(false);
                 }}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-[#0b1f16]"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium text-slate-500 hover:text-[#0b1f16]"
               >
                 <SlidersHorizontal className="h-3 w-3" />
-                {showCoords ? 'Hide coordinates' : 'Coordinates'}
+                <span className="sm:hidden">{showCoords ? 'Hide' : 'Coords'}</span>
+                <span className="hidden sm:inline">
+                  {showCoords ? 'Hide coordinates' : 'Coordinates'}
+                </span>
               </button>
             </div>
           </div>
@@ -310,6 +385,7 @@ export function LocationPicker({
         onClose={() => setShowMap(false)}
         variant={variant}
         selectedValue={value}
+        partnerLocation={partnerLocation}
         onSelect={(nextLocation) => {
           onChange(nextLocation);
           setFocused(false);

@@ -83,9 +83,8 @@ async function getGroupMessages(userId, groupId, { before, limit = 50 } = {}) {
     throw new AppError(404, 'Travel group not found', 'GROUP_NOT_FOUND');
   }
 
-  const wasOrIsMember = group.members.some((m) => String(m.userId) === String(userId));
-  if (!wasOrIsMember) {
-    throw new AppError(403, 'Only group members can view chat history', 'FORBIDDEN');
+  if (!group.isActiveMember(userId)) {
+    throw new AppError(403, 'Only active group members can view chat history', 'FORBIDDEN');
   }
 
   const filter = { groupId };

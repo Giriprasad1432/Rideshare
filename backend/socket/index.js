@@ -8,6 +8,8 @@ const journeyService = require('../services/journeyService');
 const { getCorsOptions } = require('../config/network');
 const { setIO, getIO, userRoom, groupRoom, emitToUser, emitToGroup } = require('./emitter');
 
+const LOCATION_MIN_INTERVAL_MS = 1000;
+
 function extractSocketToken(socket) {
   const authToken = socket.handshake.auth?.token;
   if (typeof authToken === 'string' && authToken.trim()) {
@@ -27,6 +29,7 @@ function initSocketServer(httpServer) {
     cors: getCorsOptions(),
   });
   setIO(io);
+  const lastLocationEmitByKey = new Map();
 
   // Authenticate verified users only (guests cannot connect to Socket.IO)
   io.use(async (socket, next) => {
@@ -118,6 +121,17 @@ function initSocketServer(httpServer) {
 
     socket.on('journey:location', async (payload = {}, ack) => {
       try {
+        const throttleKey = `${socket.userId}:${String(payload.journeyId || '')}`;
+        const now = Date.now();
+        const prev = lastLocationEmitByKey.get(throttleKey) || 0;
+        if (now - prev < LOCATION_MIN_INTERVAL_MS) {
+          if (typeof ack === 'function') {
+            ack({ ok: true, throttled: true });
+          }
+          return;
+        }
+        lastLocationEmitByKey.set(throttleKey, now);
+
         const result = await journeyService.updateMemberLocation(
           socket.userId,
           payload.journeyId,
@@ -133,6 +147,15 @@ function initSocketServer(httpServer) {
             error: error.message,
             code: error.code || 'LOCATION_UPDATE_FAILED',
           });
+        }
+      }
+    });
+
+    socket.on('disconnect', () => {
+      const prefix = `${socket.userId}:`;
+      for (const key of lastLocationEmitByKey.keys()) {
+        if (key.startsWith(prefix)) {
+          lastLocationEmitByKey.delete(key);
         }
       }
     });

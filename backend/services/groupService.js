@@ -9,7 +9,11 @@ const { runWithOptionalTransaction } = require('../utils/transaction');
 const { isValidLngLat } = require('../models/schemas/locationSchema');
 const { haversineDistanceMeters } = require('../utils/geo');
 const { postSystemMessage } = require('./messageService');
-const { emitToGroup, emitToUser } = require('../socket/emitter');
+const {
+  emitToGroup,
+  emitToUser,
+  leaveUserFromGroupRoom,
+} = require('../socket/emitter');
 
 async function getUserDisplayName(userId) {
   if (!userId) return null;
@@ -166,6 +170,7 @@ async function leaveGroup(userId, groupId, { reopenRequest = false } = {}) {
     for (const member of group.members) {
       if (member.status === 'ACTIVE' && String(member.userId) === String(userId)) {
         member.status = 'LEFT';
+        member.lastKnownLocation = undefined;
         leftMember = member;
       }
     }
@@ -216,6 +221,8 @@ async function leaveGroup(userId, groupId, { reopenRequest = false } = {}) {
     const remainingUserIds = remainingActive.map((m) => String(m.userId));
     return { group, systemMessage, actorName, remainingUserIds };
   });
+
+  leaveUserFromGroupRoom(userId, groupId);
 
   const payload = {
     groupId: String(groupId),
@@ -441,8 +448,13 @@ async function splitGroup(userId, groupId, { memberUserIds } = {}) {
       ),
     ]);
 
-    return { originalGroup: group, newGroup: splitGroupDoc, origMsg, splitMsg };
+    const movedUserIds = movingMembers.map((m) => String(m.userId));
+    return { originalGroup: group, newGroup: splitGroupDoc, origMsg, splitMsg, movedUserIds };
   });
+
+  for (const movedId of result.movedUserIds) {
+    leaveUserFromGroupRoom(movedId, groupId);
+  }
 
   emitToGroup(groupId, 'chat:message', result.origMsg);
   emitToGroup(groupId, 'notification:group_updated', {

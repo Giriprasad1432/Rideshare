@@ -6,7 +6,7 @@ const User = require('../models/User');
 const AppError = require('../utils/AppError');
 const { runWithOptionalTransaction } = require('../utils/transaction');
 const { postSystemMessage } = require('./messageService');
-const { emitToUser, emitToGroup } = require('../socket/emitter');
+const { emitToUser, emitToGroup, leaveUserFromGroupRoom } = require('../socket/emitter');
 
 async function getUserDisplayName(userId) {
   if (!userId) return null;
@@ -41,8 +41,8 @@ async function createConnection(userId, payload = {}) {
       throw new AppError(404, 'Travel group not found', 'GROUP_NOT_FOUND');
     }
 
-    if (!sourceGroup.isActiveMember(userId)) {
-      throw new AppError(403, 'Only active members of the source group can request a merge', 'FORBIDDEN');
+    if (!sourceGroup.isActiveMember(userId) || String(sourceGroup.createdBy) !== String(userId)) {
+      throw new AppError(403, 'Only the source group organizer can request a merge', 'FORBIDDEN');
     }
 
     const now = new Date();
@@ -545,7 +545,13 @@ async function finalizeGroupToGroupMerge(conn, userId, now, session) {
     session
   );
 
-  return { survivingGroup: survivor, mergedGroupId: String(donor._id), systemMessage };
+  const movedUserIds = donorActiveMembers.map((m) => String(m.userId));
+  return {
+    survivingGroup: survivor,
+    mergedGroupId: String(donor._id),
+    movedUserIds,
+    systemMessage,
+  };
 }
 
 async function respondToConnection(userId, connectionId, action) {
@@ -575,12 +581,17 @@ async function respondToConnection(userId, connectionId, action) {
 
     let canActAsInitiator = false;
     let canActAsReceiver = false;
+    let isGroupMemberWithoutOrganizerRole = false;
     let targetUserId = null;
 
     if (conn.connectionType === 'REQUEST_TO_GROUP') {
       canActAsInitiator = String(conn.requesterId) === String(userId);
       const group = await TravelGroup.findById(conn.travelGroupId).session(session);
-      canActAsReceiver = Boolean(group && group.isActiveMember(userId));
+      const isMember = Boolean(group && group.isActiveMember(userId));
+      canActAsReceiver = isMember && String(group.createdBy) === String(userId);
+      if (isMember && !canActAsReceiver) {
+        isGroupMemberWithoutOrganizerRole = true;
+      }
     } else if (conn.connectionType === 'REQUEST_TO_REQUEST') {
       canActAsInitiator = String(conn.requesterId) === String(userId);
       const targetReq = await TravelRequest.findById(conn.targetRequestId).session(session);
@@ -591,12 +602,23 @@ async function respondToConnection(userId, connectionId, action) {
         TravelGroup.findById(conn.sourceGroupId).session(session),
         TravelGroup.findById(conn.travelGroupId).session(session),
       ]);
-      canActAsInitiator = Boolean(sourceGroup && sourceGroup.isActiveMember(userId));
-      canActAsReceiver = Boolean(targetGroup && targetGroup.isActiveMember(userId));
+      const inSource = Boolean(sourceGroup && sourceGroup.isActiveMember(userId));
+      const inTarget = Boolean(targetGroup && targetGroup.isActiveMember(userId));
+      canActAsInitiator = inSource && String(sourceGroup.createdBy) === String(userId);
+      canActAsReceiver = inTarget && String(targetGroup.createdBy) === String(userId);
+      if ((inSource && !canActAsInitiator) || (inTarget && !canActAsReceiver)) {
+        isGroupMemberWithoutOrganizerRole = true;
+      }
     }
 
     if (!canActAsInitiator && !canActAsReceiver) {
-      throw new AppError(403, 'You are not authorized to respond to this connection request', 'FORBIDDEN');
+      throw new AppError(
+        403,
+        isGroupMemberWithoutOrganizerRole
+          ? 'Only the group organizer can accept or decline group connections'
+          : 'You are not authorized to respond to this connection request',
+        'FORBIDDEN'
+      );
     }
 
     if (action === 'DECLINE') {
@@ -609,9 +631,11 @@ async function respondToConnection(userId, connectionId, action) {
 
     if (canActAsInitiator) {
       conn.requesterAccepted = true;
+      conn.requesterAcceptedAt = conn.requesterAcceptedAt || now;
     }
     if (canActAsReceiver) {
       conn.groupAccepted = true;
+      conn.groupAcceptedAt = conn.groupAcceptedAt || now;
     }
 
     if (!conn.isMutuallyAccepted()) {
@@ -642,8 +666,14 @@ async function respondToConnection(userId, connectionId, action) {
     };
   });
 
-  const { systemMessage, targetUserId, ...publicResult } = result;
+  const { systemMessage, targetUserId, movedUserIds, ...publicResult } = result;
   const conn = publicResult.connection;
+
+  if (publicResult.mergedGroupId && Array.isArray(movedUserIds)) {
+    for (const movedId of movedUserIds) {
+      leaveUserFromGroupRoom(movedId, publicResult.mergedGroupId);
+    }
+  }
   const actorName = await getUserDisplayName(userId);
   const eventPayload = {
     ...publicResult,
@@ -691,7 +721,11 @@ async function cancelConnection(userId, connectionId) {
   let authorized = false;
   if (conn.connectionType === 'GROUP_TO_GROUP') {
     const sourceGroup = await TravelGroup.findById(conn.sourceGroupId);
-    authorized = Boolean(sourceGroup && sourceGroup.isActiveMember(userId));
+    authorized = Boolean(
+      sourceGroup &&
+      sourceGroup.isActiveMember(userId) &&
+      String(sourceGroup.createdBy) === String(userId)
+    );
   } else {
     authorized = String(conn.requesterId) === String(userId);
   }

@@ -3,9 +3,16 @@ const assert = require('node:assert/strict');
 const mongoose = require('mongoose');
 
 const TravelGroup = require('../models/TravelGroup');
+const ConnectionRequest = require('../models/ConnectionRequest');
 const { normalizeEmail, maskEmail } = require('../utils/email');
 const { normalizePhone } = require('../utils/phone');
 const { parseCorsOrigins, resolveTrustProxy } = require('../config/network');
+const {
+  setIO,
+  userRoom,
+  groupRoom,
+  leaveUserFromGroupRoom,
+} = require('../socket/emitter');
 const {
   haversineDistanceMeters,
   windowsOverlap,
@@ -105,6 +112,30 @@ describe('Network CORS & reverse proxy helpers', () => {
     assert.equal(resolveTrustProxy('true'), true);
     assert.equal(resolveTrustProxy('false'), false);
   });
+
+  it('leaveUserFromGroupRoom removes all user sockets from the left group room', () => {
+    const calls = [];
+    const mockIO = {
+      in(room) {
+        calls.push({ inRoom: room });
+        return {
+          socketsLeave(leftRoom) {
+            calls.push({ leftRoom });
+          },
+        };
+      },
+    };
+    setIO(mockIO);
+    try {
+      leaveUserFromGroupRoom('user123', 'group456');
+      assert.deepEqual(calls, [
+        { inRoom: userRoom('user123') },
+        { leftRoom: groupRoom('group456') },
+      ]);
+    } finally {
+      setIO(null);
+    }
+  });
 });
 
 describe('Geo & matching calculations', () => {
@@ -135,6 +166,31 @@ describe('Geo & matching calculations', () => {
 
     const thresh = getPickupProximityThresholds(new Date(Date.now() + 60 * 60000));
     assert.ok(thresh.softWarnKm >= 2 && thresh.hardBlockKm >= thresh.softWarnKm);
+  });
+});
+
+describe('ConnectionRequest acceptance tracking', () => {
+  it('tracks individual side acceptance and timestamps cleanly', () => {
+    const conn = new ConnectionRequest({
+      connectionType: 'REQUEST_TO_GROUP',
+      travelGroupId: new mongoose.Types.ObjectId(),
+      requesterId: new mongoose.Types.ObjectId(),
+      travelRequestId: new mongoose.Types.ObjectId(),
+      direction: 'MATCH_SUGGESTION',
+      expiresAt: new Date(Date.now() + 30 * 60000),
+    });
+
+    assert.equal(conn.requesterAccepted, false);
+    assert.equal(conn.groupAccepted, false);
+    assert.equal(conn.isMutuallyAccepted(), false);
+
+    conn.requesterAccepted = true;
+    conn.requesterAcceptedAt = new Date();
+    assert.equal(conn.isMutuallyAccepted(), false);
+
+    conn.groupAccepted = true;
+    conn.groupAcceptedAt = new Date();
+    assert.equal(conn.isMutuallyAccepted(), true);
   });
 });
 

@@ -17,6 +17,7 @@ import { connectionApi, groupApi, requestApi } from '../../api/endpoints';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { GroupCard } from '../../components/groups/GroupCard';
+import { LiveJourneyMap } from '../../components/journey/LiveJourneyMap';
 import { LocationPicker } from '../../components/location/LocationPicker';
 import { PickupProximityModal } from '../../components/location/PickupProximityModal';
 import { Badge, Button, Card, EmptyState } from '../../components/ui/Primitives';
@@ -617,6 +618,7 @@ export function HomeView({
                 value={pickupLocation}
                 onChange={setPickupLocation}
                 variant="pickup"
+                partnerLocation={destination}
                 showGpsQuickAction
                 onGpsError={(msg) =>
                   showToast({ type: 'error', title: 'GPS unavailable', message: msg })
@@ -639,6 +641,7 @@ export function HomeView({
                 value={destination}
                 onChange={setDestination}
                 variant="destination"
+                partnerLocation={pickupLocation}
                 onGpsError={(msg) =>
                   showToast({ type: 'error', title: 'GPS unavailable', message: msg })
                 }
@@ -743,7 +746,7 @@ export function HomeView({
               </div>
             )}
 
-            <p className=' text-gray-500 text-xs'>NOTE: Wait time is your comfortamble time to wait for others from the your start</p>
+            <p className=' text-gray-500 text-xs'>NOTE: Wait time is your comfortamble time to wait for others from your start</p>
 
             <Button
               type="submit"
@@ -757,6 +760,24 @@ export function HomeView({
           </form>
         </Card>
       )}
+
+      {!activeRequest &&
+        hasValidCoordinates(pickupLocation) &&
+        hasValidCoordinates(destination) && (
+          <Card className="p-3">
+            <div className="mb-2 flex items-center justify-between gap-2 px-1">
+              <p className="truncate text-xs font-bold text-[#0b1f16]">
+                Route Preview · {pickupLocation.address} → {destination.address}
+              </p>
+            </div>
+            <LiveJourneyMap
+              pickupLocation={pickupLocation}
+              destination={destination}
+              journeyStatus="READY"
+              heightClass="h-44 sm:h-52"
+            />
+          </Card>
+        )}
 
       {/* Nearby Public Groups */}
       <section className="space-y-3">

@@ -30,6 +30,16 @@ function emitToGroup(groupId, event, payload) {
   ioInstance.to(groupRoom(groupId)).emit(event, payload);
 }
 
+/**
+ * Removes all active sockets belonging to a user from a group's Socket.IO room.
+ */
+function leaveUserFromGroupRoom(userId, groupId) {
+  if (!ioInstance || !userId || !groupId) {
+    return;
+  }
+  ioInstance.in(userRoom(userId)).socketsLeave(groupRoom(groupId));
+}
+
 module.exports = {
   setIO,
   getIO,
@@ -37,5 +47,6 @@ module.exports = {
   groupRoom,
   emitToUser,
   emitToGroup,
+  leaveUserFromGroupRoom,
 };
 

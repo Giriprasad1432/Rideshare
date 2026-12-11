@@ -387,9 +387,8 @@ async function getJourneyById(userId, journeyId) {
   }
 
   const group = await TravelGroup.findById(journey.groupId).select('members');
-  const isMember = group && group.members.some((m) => String(m.userId) === String(userId));
-  if (!isMember) {
-    throw new AppError(403, 'Only group members can view this journey', 'FORBIDDEN');
+  if (!group || !group.isActiveMember(userId)) {
+    throw new AppError(403, 'Only active group members can view this journey', 'FORBIDDEN');
   }
 
   return journey;
@@ -403,9 +402,9 @@ async function getJourneyByGroup(userId, groupId) {
     throw new AppError(404, 'Travel group not found', 'GROUP_NOT_FOUND');
   }
 
-  const isMember = group.members.some((m) => String(m.userId) === String(userId));
+  const isMember = group.isActiveMember(userId);
   if (!isMember) {
-    throw new AppError(403, 'Only group members can view this group journey', 'FORBIDDEN');
+    throw new AppError(403, 'Only active group members can view this group journey', 'FORBIDDEN');
   }
 
   if (!group.journeyId) {
@@ -628,6 +627,9 @@ async function finishJourney(userId, journeyId, targetStatus) {
 
     group.status = targetStatus;
     group.willingToConnect = false;
+    for (const member of group.members) {
+      member.lastKnownLocation = undefined;
+    }
     await group.save(opts);
 
     const activeRequestIds = group.members

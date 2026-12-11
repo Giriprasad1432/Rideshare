@@ -83,6 +83,12 @@ const connectionRequestSchema = new Schema(
       },
       required: true,
     },
+    requesterAcceptedAt: {
+      type: Date,
+      default() {
+        return this.direction === 'USER_TO_GROUP' ? new Date() : null;
+      },
+    },
     // Receiving side acceptance (target travelGroup, or target user for REQUEST_TO_REQUEST)
     groupAccepted: {
       type: Boolean,
@@ -90,6 +96,12 @@ const connectionRequestSchema = new Schema(
         return this.direction === 'GROUP_TO_USER';
       },
       required: true,
+    },
+    groupAcceptedAt: {
+      type: Date,
+      default() {
+        return this.direction === 'GROUP_TO_USER' ? new Date() : null;
+      },
     },
     reviewedBy: {
       type: Schema.Types.ObjectId,

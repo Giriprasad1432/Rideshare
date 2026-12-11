@@ -489,19 +489,24 @@ export function MyGroupView({
         <div className="space-y-2">
           {connections.map((conn) => {
             const isInitiator = getId(conn.requesterId) === user?.id;
-            let needsMyAccept = false;
-            if (conn.connectionType === 'GROUP_TO_GROUP' && activeGroup?._id) {
+            const isGroupToGroup = conn.connectionType === 'GROUP_TO_GROUP';
+            const isGroupSide =
+              Boolean(activeGroup?._id) &&
+              (isGroupToGroup || getId(conn.travelGroupId) === getId(activeGroup._id));
+
+            let sideNeedsAccept = false;
+            if (isGroupToGroup && activeGroup?._id) {
               const isSource = getId(conn.sourceGroupId) === getId(activeGroup._id);
-              needsMyAccept = isSource ? !conn.requesterAccepted : !conn.groupAccepted;
+              sideNeedsAccept = isSource ? !conn.requesterAccepted : !conn.groupAccepted;
+            } else if (isGroupSide) {
+              sideNeedsAccept = !conn.groupAccepted;
             } else {
-              const isGroupSide =
-                Boolean(activeGroup?._id) && getId(conn.travelGroupId) === getId(activeGroup._id);
-              needsMyAccept = isGroupSide
-                ? !conn.groupAccepted
-                : isInitiator
-                  ? !conn.requesterAccepted
-                  : !conn.groupAccepted;
+              sideNeedsAccept = isInitiator ? !conn.requesterAccepted : !conn.groupAccepted;
             }
+
+            const awaitingOrganizerOnly = isGroupSide && sideNeedsAccept && !isOrganizer;
+            const needsMyAccept = sideNeedsAccept && (!isGroupSide || isOrganizer);
+            const canCancel = isGroupToGroup ? isOrganizer && !sideNeedsAccept : isInitiator;
 
             const isPeer = conn.connectionType === 'REQUEST_TO_REQUEST';
             const isSuggestion = conn.direction === 'MATCH_SUGGESTION';
@@ -538,7 +543,9 @@ export function MyGroupView({
                         ? 'Suggested match'
                         : needsMyAccept
                           ? 'Action needed'
-                          : 'Waiting for reply'}
+                          : awaitingOrganizerOnly
+                            ? 'Organizer approval needed'
+                            : 'Waiting for reply'}
                     </Badge>
                     {routeSource?.passengerCount && (
                       <span className="text-[11px] text-slate-500">
@@ -581,7 +588,7 @@ export function MyGroupView({
                         Decline
                       </Button>
                     </>
-                  ) : isInitiator ? (
+                  ) : canCancel ? (
                     <Button
                       size="sm"
                       variant="outline"
@@ -1037,8 +1044,17 @@ export function MyGroupView({
             memberLocations={mapLocations}
             journeyStatus={journey?.status || activeGroup.status}
             currentUserId={user?.id}
+            organizerId={organizerId}
             heightClass="h-64 sm:h-72"
           />
+
+          {isJourneyActive && (
+            <p className="mt-2.5 text-[11px] text-slate-500">
+              {mapLocations.length > 0
+                ? 'Live Group marker automatically follows the organizer (or active co-riders when organizer is not sharing).'
+                : 'No one is broadcasting live GPS yet — tap "Share live location" above to show your moving ride on the map.'}
+            </p>
+          )}
 
           {/* Dev-Only Movement & GPS Condition Simulator (tree-shaken in production builds) */}
           {import.meta.env.DEV && (
