@@ -200,10 +200,10 @@ export function LocationPicker({
 
       {/* Focused Hub Suggestions Dropdown */}
       {focused && (
-        <div className="absolute inset-x-0 top-full z-40 mt-1.5 overflow-hidden rounded-2xl border border-emerald-950/10 bg-white shadow-xl shadow-emerald-950/10">
+        <div className=" absolute inset-x-0 top-full z-40 mt-1.5 overflow-hidden rounded-2xl border border-emerald-950/10 bg-white shadow-xl shadow-emerald-950/10">
           <div
-            className={`overflow-y-auto overscroll-contain touch-pan-y py-1 ${
-              isPickup ? 'max-h-44' : 'max-h-24'
+            className={`overflow-y-auto flex flex-col gap-3 overscroll-contain touch-pan-y py-1 ${
+              isPickup ? 'max-h-40 md:max-h-42' : 'max-h-24'
             }`}
           >
             {filteredHubs.map((hub) => {
@@ -233,7 +233,7 @@ export function LocationPicker({
             })}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-[#f6faf7] px-3.5 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-[#f6faf7] px-3.5 py-2 ">
             <button
               type="button"
               onMouseDown={(e) => {

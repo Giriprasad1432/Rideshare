@@ -743,6 +743,8 @@ export function HomeView({
               </div>
             )}
 
+            <p className=' text-gray-500 text-xs'>NOTE: Wait time is your comfortamble time to wait for others from the your start</p>
+
             <Button
               type="submit"
               loading={submitting || checkingLocation}
