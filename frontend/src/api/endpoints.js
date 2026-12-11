@@ -13,6 +13,8 @@ function buildQuery(params = {}) {
 
 export const authApi = {
   createGuestSession: () => apiRequest('/auth/guest', { method: 'POST', skipAuth: true }),
+  login: (payload) =>
+    apiRequest('/auth/login', { method: 'POST', body: payload, skipAuth: true }),
   sendOtp: (payload) =>
     apiRequest('/auth/send-otp', {
       method: 'POST',
@@ -28,6 +30,10 @@ export const authApi = {
           : payload,
       skipAuth: true,
     }),
+  sendPasswordResetOtp: (email) =>
+    apiRequest('/auth/password/send-otp', { method: 'POST', body: { email }, skipAuth: true }),
+  resetPassword: (payload) =>
+    apiRequest('/auth/password/reset', { method: 'POST', body: payload, skipAuth: true }),
   sendLinkEmailOtp: (email) =>
     apiRequest('/auth/email/send-otp', { method: 'POST', body: { email } }),
   verifyLinkEmailOtp: (email, otp) =>

@@ -22,7 +22,7 @@ async function authenticateAccessToken(token) {
     throw new AppError(401, 'Invalid or expired access token', 'UNAUTHORIZED');
   }
 
-  const user = await User.findById(payload.sub);
+  const user = await User.findById(payload.sub).select('+passwordHash');
   if (!user || !user.isActive) {
     throw new AppError(401, 'User account is unavailable', 'UNAUTHORIZED');
   }
@@ -87,6 +87,13 @@ async function requireCompletedRider(req, res, next) {
         403,
         'Please complete your profile setup first',
         'PROFILE_INCOMPLETE'
+      );
+    }
+    if (!user.passwordHash) {
+      throw new AppError(
+        403,
+        'Please set a password to complete your account setup',
+        'PASSWORD_REQUIRED'
       );
     }
 

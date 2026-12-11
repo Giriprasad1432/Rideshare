@@ -129,8 +129,8 @@ async function rotateRefreshToken(rawToken) {
     throw new AppError(401, 'Refresh token is no longer valid', 'REFRESH_TOKEN_REUSED');
   }
 
-  const user = await User.findById(existing.userId);
-  if (!user || !user.isActive || !user.phoneVerified) {
+  const user = await User.findById(existing.userId).select('+passwordHash');
+  if (!user || !user.isActive || (!user.emailVerified && !user.phoneVerified)) {
     throw new AppError(403, 'Account is inactive or unverified', 'ACCOUNT_UNAVAILABLE');
   }
 

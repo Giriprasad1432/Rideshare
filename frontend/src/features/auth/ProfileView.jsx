@@ -18,7 +18,7 @@ export function ProfileView({ activeRequest, onRequestChanged, onNavigate }) {
   const { showToast } = useToast();
 
   const [name, setName] = useState(user?.name || '');
-  const [phone, setPhone] = useState(user?.phone || '');
+  const [phone, setPhone] = useState(user?.phone || '+91');
   const [userType, setUserType] = useState(user?.userType || 'other');
   const [affiliation, setAffiliation] = useState(user?.affiliation || '');
   const [saving, setSaving] = useState(false);
@@ -26,7 +26,7 @@ export function ProfileView({ activeRequest, onRequestChanged, onNavigate }) {
 
   useEffect(() => {
     setName(user?.name || '');
-    setPhone(user?.phone || '');
+    setPhone(user?.phone || '+91');
     setUserType(user?.userType || 'other');
     setAffiliation(user?.affiliation || '');
   }, [user]);
@@ -58,7 +58,7 @@ export function ProfileView({ activeRequest, onRequestChanged, onNavigate }) {
               })
             }
           >
-            {partialAccount ? 'Complete Setup' : 'Sign In'}
+            {partialAccount ? 'Complete Setup' : 'Sign In / Sign Up'}
           </Button>
           {partialAccount && (
             <button

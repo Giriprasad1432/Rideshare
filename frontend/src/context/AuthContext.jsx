@@ -104,7 +104,9 @@ export function AuthProvider({ children }) {
         user,
         setUser,
         bootstrapping,
-        isVerified: Boolean(user && user.emailVerified && user.phone && user.profileCompleted),
+        isVerified: Boolean(
+          user && user.emailVerified && user.phone && user.profileCompleted && user.hasPassword
+        ),
         isGuest: !user,
         authModalState,
         openAuthModal,

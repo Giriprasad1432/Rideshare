@@ -6,7 +6,7 @@ const otpChallengeSchema = new Schema(
   {
     channel: {
       type: String,
-      enum: ['email', 'phone'],
+      enum: ['email', 'phone', 'email-reset'],
       default: 'email',
       required: true,
     },

@@ -46,11 +46,19 @@ const guestBrowseLimiter = createRateLimiter({
   message: 'Too many browse requests. Please slow down.',
 });
 
+const loginLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  code: 'LOGIN_RATE_LIMITED',
+  message: 'Too many sign-in attempts. Please try again later.',
+});
+
 module.exports = {
   createRateLimiter,
   otpSendLimiter,
   otpVerifyLimiter,
   authRefreshLimiter,
   guestBrowseLimiter,
+  loginLimiter,
 };
 

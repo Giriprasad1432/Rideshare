@@ -84,7 +84,7 @@ export function Modal({ open, onClose, title, subtitle, children }) {
   return (
     <div className="fixed inset-0 z-[1200] flex items-end justify-center bg-[#0b1f16]/45 p-0 backdrop-blur-[2px] sm:items-center sm:p-4">
       <div
-        className="w-full max-w-md rounded-t-3xl bg-white p-5 shadow-2xl sm:rounded-3xl"
+        className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-2xl sm:rounded-3xl"
         role="dialog"
         aria-modal="true"
       >

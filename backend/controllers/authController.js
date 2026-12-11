@@ -1,8 +1,9 @@
 const User = require('../models/User');
 const otpService = require('../services/otpService');
 const tokenService = require('../services/tokenService');
-const { maskEmail, normalizeEmail } = require('../utils/email');
-const { normalizePhone } = require('../utils/phone');
+const { normalizeEmail } = require('../utils/email');
+const { normalizePhone, getPhoneLookupCandidates } = require('../utils/phone');
+const { validatePasswordPair, hashPassword, verifyPassword } = require('../utils/password');
 const AppError = require('../utils/AppError');
 
 function sanitizeUser(user) {
@@ -13,6 +14,7 @@ function sanitizeUser(user) {
     phoneVerified: Boolean(user.phoneVerified),
     email: user.email ?? null,
     emailVerified: Boolean(user.emailVerified),
+    hasPassword: Boolean(user.passwordHash),
     profileImage: user.profileImage ?? null,
     userType: user.userType,
     affiliation: user.affiliation ?? null,
@@ -50,58 +52,23 @@ function issueGuestSession(req, res) {
 
 async function sendOtp(req, res) {
   const { channel, target } = resolveOtpChannelAndTarget(req.body);
+  const purpose = typeof req.body?.purpose === 'string' ? req.body.purpose.trim().toLowerCase() : '';
 
-  if (channel === 'phone') {
-    const existingUser = await User.findOne({ phone: target });
-    if (!existingUser) {
-      return res.status(200).json({
-        success: true,
-        data: {
-          channel: 'phone',
-          phone: target,
-          registered: false,
-          requiresEmailInput: true,
-        },
-      });
+  if (purpose === 'signup' && channel === 'email') {
+    const existing = await User.findOne({ email: target }).select('+passwordHash');
+    if (
+      existing &&
+      existing.emailVerified &&
+      existing.profileCompleted &&
+      existing.phone &&
+      existing.passwordHash
+    ) {
+      throw new AppError(
+        409,
+        'An account with this email already exists. Please sign in with your password.',
+        'EMAIL_ALREADY_REGISTERED'
+      );
     }
-
-    if (!existingUser.isActive) {
-      throw new AppError(403, 'User account is disabled', 'ACCOUNT_DISABLED');
-    }
-
-    if (!existingUser.email || !existingUser.emailVerified) {
-      return res.status(200).json({
-        success: true,
-        data: {
-          channel: 'phone',
-          phone: target,
-          registered: true,
-          requiresEmailInput: true,
-        },
-      });
-    }
-
-    const result = await otpService.requestOtp({
-      channel: 'email',
-      target: existingUser.email,
-    });
-    const maskedEmail = maskEmail(existingUser.email);
-
-    return res.status(200).json({
-      success: true,
-      data: {
-        channel: 'phone',
-        phone: target,
-        registered: true,
-        requiresEmailInput: false,
-        deliveryChannel: 'email',
-        maskedEmail,
-        target: maskedEmail,
-        expiresAt: result.expiresAt,
-        provider: result.provider,
-        ...(result.devOtp ? { devOtp: result.devOtp } : {}),
-      },
-    });
   }
 
   const result = await otpService.requestOtp({ channel, target });
@@ -111,7 +78,7 @@ async function sendOtp(req, res) {
     data: {
       channel,
       target,
-      email: target,
+      ...(channel === 'email' ? { email: target } : { phone: target }),
       expiresAt: result.expiresAt,
       provider: result.provider,
       ...(result.devOtp ? { devOtp: result.devOtp } : {}),
@@ -123,57 +90,29 @@ async function verifyOtp(req, res) {
   const { channel, target } = resolveOtpChannelAndTarget(req.body);
   const otp = req.body?.otp;
 
-  if (channel === 'phone') {
-    const user = await User.findOne({ phone: target });
-    if (!user) {
-      throw new AppError(
-        400,
-        'No account found for this mobile number. Please verify your email first.',
-        'PHONE_EMAIL_REQUIRED'
-      );
-    }
-    if (!user.isActive) {
-      throw new AppError(403, 'User account is disabled', 'ACCOUNT_DISABLED');
-    }
-    if (!user.email || !user.emailVerified) {
-      throw new AppError(
-        400,
-        'Please verify your email address before signing in.',
-        'EMAIL_VERIFICATION_REQUIRED'
-      );
-    }
+  await otpService.verifyOtp({ channel, target, otp });
 
-    await otpService.verifyOtp({ channel: 'email', target: user.email, otp });
-    const tokens = await tokenService.issueAuthTokens(user);
-
-    return res.status(200).json({
-      success: true,
-      data: {
-        isNewUser: false,
-        user: sanitizeUser(user),
-        ...tokens,
-      },
-    });
-  }
-
-  await otpService.verifyOtp({ channel: 'email', target, otp });
-
-  let user = await User.findOne({ email: target });
+  const query = channel === 'email' ? { email: target } : { phone: target };
+  let user = await User.findOne(query).select('+passwordHash');
   let isNewUser = false;
 
   if (!user) {
     isNewUser = true;
     user = await User.create({
-      email: target,
-      emailVerified: true,
+      ...(channel === 'email'
+        ? { email: target, emailVerified: true }
+        : { phone: target, phoneVerified: true }),
       profileCompleted: false,
     });
   } else {
     if (!user.isActive) {
       throw new AppError(403, 'User account is disabled', 'ACCOUNT_DISABLED');
     }
-    if (!user.emailVerified) {
+    if (channel === 'email' && !user.emailVerified) {
       user.emailVerified = true;
+      await user.save();
+    } else if (channel === 'phone' && !user.phoneVerified) {
+      user.phoneVerified = true;
       await user.save();
     }
   }
@@ -184,6 +123,123 @@ async function verifyOtp(req, res) {
     success: true,
     data: {
       isNewUser,
+      user: sanitizeUser(user),
+      ...tokens,
+    },
+  });
+}
+
+async function loginWithPassword(req, res) {
+  const rawIdentifier =
+    req.body?.identifier ?? req.body?.email ?? req.body?.phone ?? '';
+  const password = req.body?.password;
+
+  if (typeof rawIdentifier !== 'string' || !rawIdentifier.trim()) {
+    throw new AppError(400, 'Email address or mobile number is required', 'MISSING_IDENTIFIER');
+  }
+  if (typeof password !== 'string' || !password) {
+    throw new AppError(400, 'Password is required', 'MISSING_PASSWORD');
+  }
+
+  const trimmed = rawIdentifier.trim();
+  let user = null;
+
+  if (trimmed.includes('@')) {
+    const email = normalizeEmail(trimmed);
+    user = await User.findOne({ email }).select('+passwordHash');
+  } else {
+    const candidates = getPhoneLookupCandidates(trimmed);
+    user = await User.findOne({ phone: { $in: candidates } }).select('+passwordHash');
+  }
+
+  if (!user) {
+    throw new AppError(401, 'Invalid email/mobile number or password', 'INVALID_CREDENTIALS');
+  }
+
+  if (!user.isActive) {
+    throw new AppError(403, 'User account is disabled', 'ACCOUNT_DISABLED');
+  }
+
+  if (!user.passwordHash) {
+    throw new AppError(
+      400,
+      'No password is set for this account yet. Use "Forgot / Set password" with Email OTP to create one.',
+      'PASSWORD_NOT_SET'
+    );
+  }
+
+  const passwordMatches = await verifyPassword(password, user.passwordHash);
+  if (!passwordMatches) {
+    throw new AppError(401, 'Invalid email/mobile number or password', 'INVALID_CREDENTIALS');
+  }
+
+  const tokens = await tokenService.issueAuthTokens(user);
+
+  res.status(200).json({
+    success: true,
+    data: {
+      user: sanitizeUser(user),
+      ...tokens,
+    },
+  });
+}
+
+async function sendPasswordResetOtp(req, res) {
+  const email = normalizeEmail(req.body?.email);
+  const user = await User.findOne({ email });
+
+  if (!user) {
+    throw new AppError(
+      404,
+      'No account found with this email address. Please sign up first.',
+      'ACCOUNT_NOT_FOUND'
+    );
+  }
+
+  if (!user.isActive) {
+    throw new AppError(403, 'User account is disabled', 'ACCOUNT_DISABLED');
+  }
+
+  const result = await otpService.requestOtp({ channel: 'email-reset', target: email });
+
+  res.status(200).json({
+    success: true,
+    data: {
+      channel: 'email-reset',
+      target: email,
+      email,
+      expiresAt: result.expiresAt,
+      provider: result.provider,
+      ...(result.devOtp ? { devOtp: result.devOtp } : {}),
+    },
+  });
+}
+
+async function resetPasswordWithOtp(req, res) {
+  const email = normalizeEmail(req.body?.email);
+  const otp = req.body?.otp;
+  const validPassword = validatePasswordPair(req.body?.password, req.body?.confirmPassword);
+
+  await otpService.verifyOtp({ channel: 'email-reset', target: email, otp });
+
+  const user = await User.findOne({ email }).select('+passwordHash');
+  if (!user) {
+    throw new AppError(404, 'No account found with this email address', 'ACCOUNT_NOT_FOUND');
+  }
+  if (!user.isActive) {
+    throw new AppError(403, 'User account is disabled', 'ACCOUNT_DISABLED');
+  }
+
+  user.passwordHash = await hashPassword(validPassword);
+  user.emailVerified = true;
+  await user.save();
+
+  await tokenService.revokeAllUserTokens(user._id);
+  const tokens = await tokenService.issueAuthTokens(user);
+
+  res.status(200).json({
+    success: true,
+    data: {
       user: sanitizeUser(user),
       ...tokens,
     },
@@ -279,7 +335,8 @@ function getMe(req, res) {
 }
 
 async function updateProfile(req, res) {
-  const { name, userType, affiliation, email, phone, profileImage } = req.body || {};
+  const { name, userType, affiliation, email, phone, password, confirmPassword, profileImage } =
+    req.body || {};
   const user = req.user;
 
   if (name !== undefined) {
@@ -340,14 +397,19 @@ async function updateProfile(req, res) {
     }
   }
 
+  if (password !== undefined) {
+    const validPassword = validatePasswordPair(password, confirmPassword);
+    user.passwordHash = await hashPassword(validPassword);
+  }
+
   if (!user.name) {
-    throw new AppError(400, 'Name is required to complete profile setup', 'NAME_REQUIRED');
+    throw new AppError(400, 'Name is required to complete signup', 'NAME_REQUIRED');
   }
 
   if (!user.email || !user.emailVerified) {
     throw new AppError(
       400,
-      'Verified email via Email OTP is required to complete profile setup',
+      'Verified email via Email OTP is required to complete signup',
       'EMAIL_VERIFICATION_REQUIRED'
     );
   }
@@ -355,9 +417,13 @@ async function updateProfile(req, res) {
   if (!user.phone) {
     throw new AppError(
       400,
-      'Mobile number is required to complete profile setup',
+      'Mobile number is required to complete signup',
       'PHONE_REQUIRED'
     );
+  }
+
+  if (!user.passwordHash) {
+    throw new AppError(400, 'Password is required to complete signup', 'PASSWORD_REQUIRED');
   }
 
   user.profileCompleted = true;
@@ -375,6 +441,9 @@ module.exports = {
   issueGuestSession,
   sendOtp,
   verifyOtp,
+  loginWithPassword,
+  sendPasswordResetOtp,
+  resetPasswordWithOtp,
   sendLinkEmailOtp,
   verifyLinkEmailOtp,
   refresh,

@@ -8,9 +8,14 @@ function resolveChannelAndTarget(input) {
   if (typeof input === 'string') {
     return { channel: 'phone', target: input };
   }
-  const channel = input?.channel === 'phone' ? 'phone' : 'email';
+  const allowedChannels = ['email', 'phone', 'email-reset'];
+  const channel = allowedChannels.includes(input?.channel) ? input.channel : 'email';
   const target = input?.target;
   return { channel, target };
+}
+
+function isEmailChannel(channel) {
+  return channel === 'email' || channel === 'email-reset';
 }
 
 function hashOtp(channel, target, otp) {
@@ -70,18 +75,17 @@ async function requestOtp(input) {
 
   let delivery;
   try {
-    delivery =
-      channel === 'email'
-        ? await sendEmailOtp({
-            email: target,
-            otp,
-            ttlMinutes: authConfig.otpTtlMinutes,
-          })
-        : await sendSmsOtp({
-            phone: target,
-            otp,
-            ttlMinutes: authConfig.otpTtlMinutes,
-          });
+    delivery = isEmailChannel(channel)
+      ? await sendEmailOtp({
+          email: target,
+          otp,
+          ttlMinutes: authConfig.otpTtlMinutes,
+        })
+      : await sendSmsOtp({
+          phone: target,
+          otp,
+          ttlMinutes: authConfig.otpTtlMinutes,
+        });
   } catch (err) {
     await OtpChallenge.deleteOne({ channel, target }).catch(() => {});
     throw err;
@@ -118,7 +122,7 @@ async function verifyOtp(inputOrTarget, maybeOtp) {
   if (!challenge) {
     throw new AppError(
       400,
-      `No active OTP found for this ${channel === 'email' ? 'email address' : 'phone number'}`,
+      `No active OTP found for this ${isEmailChannel(channel) ? 'email address' : 'phone number'}`,
       'OTP_NOT_FOUND'
     );
   }

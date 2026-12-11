@@ -37,10 +37,10 @@ function initSocketServer(httpServer) {
       }
 
       const payload = tokenService.verifyAccessToken(token);
-      const user = await User.findById(payload.sub);
+      const user = await User.findById(payload.sub).select('+passwordHash');
 
-      if (!user || !user.isActive || !user.emailVerified || !user.phone) {
-        return next(new Error('Verified email and mobile number required'));
+      if (!user || !user.isActive || !user.emailVerified || !user.phone || !user.passwordHash) {
+        return next(new Error('Completed account with verified email, phone, and password required'));
       }
 
       socket.user = user;
